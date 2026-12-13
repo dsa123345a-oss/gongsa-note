@@ -1,7 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect x="8" y="8" width="240" height="240" rx="46" fill="#34556f"/>
-  <path d="M68 40h88l36 36v130a10 10 0 0 1-10 10H74a10 10 0 0 1-10-10V50a10 10 0 0 1 4-10Z" fill="#fff"/>
-  <path d="M156 40v28a8 8 0 0 0 8 8h28Z" fill="#c5d5e2"/>
-  <rect x="84" y="100" width="88" height="20" rx="2" fill="#66849c"/>
-  <path d="M84 144h88M84 168h88M84 192h88M124 120v72" fill="none" stroke="#8199ad" stroke-width="6"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 48 48">
+  <rect x="2" y="2" width="44" height="44" fill="#ffdf68"/>
+  <path d="M10 5H23V12A2 2 0 0 0 25 14H32V16H24A5 5 0 0 0 19 21V40H10A3 3 0 0 1 7 37V8A3 3 0 0 1 10 5ZM25 5L32 12H25Z"/>
+  <path d="M12 12H18M12 19H15M12 26H15M12 33H15" fill="none" stroke="#ffdf68" stroke-width="2.6" stroke-linecap="round"/>
+  <rect x="21" y="18" width="20" height="25" rx="3"/>
+  <g fill="#ffdf68">
+    <rect x="24" y="21" width="14" height="5" rx="1"/>
+    <path d="M24 29H27V32H24ZM29.5 29H32.5V32H29.5ZM35 29H38V32H35ZM24 33.5H27V36.5H24ZM29.5 33.5H32.5V36.5H29.5ZM35 33.5H38V40.5H35ZM24 38H32.5V40.5H24Z"/>
+  </g>
 </svg>
