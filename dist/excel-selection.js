@@ -31,7 +31,8 @@ export function setupExcelSelection(api){
   await remember();await document.fonts.ready;
   const ctx=document.createElement('canvas').getContext('2d'),measure=(s,size)=>{ctx.font=`${size}px GulimChe,굴림체`;return ctx.measureText(s).width;};
   const project=api.snapshot(),printSettings=await api.preferences.get('print')||project.estPrintSettings||{};
-  const bytes=exportSelectedExcel(project,api.getLibraries(),{...options,printSettings,measure});
+  const bytes=exportSelectedExcel(project,api.getLibraries(),{...options,printSettings,measure,confirmReview:label=>window.confirm(label+'입니다. 검토용 엑셀로 저장할까요?')});
+  if(!bytes){$('excelSelectionNote').textContent='엑셀 저장을 취소했습니다.';return;}
   const result=await api.download(bytes,workbookFileName(project.title),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   if(result?.cancelled){$('excelSelectionNote').textContent='엑셀 저장을 취소했습니다.';return;}
   api.toast(`${options.sections.length}개 시트로 엑셀을 내보냈습니다.`);dialog.close();

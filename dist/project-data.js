@@ -1,13 +1,14 @@
 import {amount,totals,bidPercent,norm,unitNorm} from './calc.js';
 import {validateCalculationMode,aggregateCalculation,manualCalculation} from './calculation-modes.js';
-import {editableAssembly} from './est-edit.js';
+import {evidenceAssembly} from './est-evidence-assembly.js';
 import {calculateAssemblyDetailed,costKeys} from './estimate-core.js';
 import {validateAdjustment} from './line-adjustments.js';
 import {normalizeSectionTitles} from './project-labels.js';
 import {reserveWorkConnectionJoints} from './work-connection-joints.js';
 import {validateSupplyFees} from './supply-fees.js';
-import {withEstMetadata,copyMissingEstMetadata} from './est-metadata.js';
+import {materialQuote,withEstMetadata,copyMissingEstMetadata} from './est-metadata.js';
 
+import {captureEstBasis} from './est-revision.js';
 export function validateProject(data){
  if(!data||data.schema!==1||!Array.isArray(data.lines)||!Array.isArray(data.charges)||data.lines.length>10000||data.charges.length>300)throw Error('지원하는 공사노트 작업 파일이 아닙니다.');
  const project=structuredClone(data),bases=new Set(['labor','totalLabor','laborMaterial','totalLaborMaterial','health','direct','net','profitBase','contractBeforeVat','government','fixed']);
@@ -41,8 +42,23 @@ export function validateProject(data){
   const signedSource=c.base==='fixed'&&c.estSource?.signedAdjustment===true&&c.fixed===c.estSource.amount&&c.fixed<0;
   numeric(c.rate??0,'제경비 요율');numeric(c.fixed??0,'제경비 정액',{min:signedSource?-1e14:0});chargeKeys.add(c.key);
  }
+ // Older .gongsa files also carry the original comparison, even after edits.
+ // Only migrate a preserved EST tax, never an explicitly entered charge.
+ const vat=project.charges.at(-1);
+ if(vat?.key==='vat'&&vat.base==='fixed'&&vat.rate===10&&!vat.formula&&!vat.link&&
+    vat.fixed===vat.estSource?.amount&&vat.estVatBase===undefined&&
+    project.estImport?.fixedCharges?.some(c=>c.name===vat.name&&c.original===vat.fixed)){
+  const original=project.estImport.comparisons?.find(c=>c.name==='도급예정액')?.imported;
+  if(Number.isSafeInteger(original)&&!project.charges.some(c=>c.estTotalScope)){
+   vat.estVatBase=original-vat.fixed;
+  }
+ }
  project.title=String(project.title||'');project.location=String(project.location||'');
  project.mappings=project.mappings&&typeof project.mappings==='object'&&!Array.isArray(project.mappings)?project.mappings:{};
+ if(project.estImport?.originalCostRows&&!project.estImport.modeVersion){
+  captureEstBasis(project);
+  if(project.lines.some(l=>!l.level&&l.estSource?.amount&&['total','labor','material','expense','other'].some(k=>(amount(l)?.[k]||0)!==(l.estSource.amount[k]||0))))project.estMode='revision';
+ }
  totals(project.lines,project.charges);return normalizeSectionTitles(project);
 }
 
@@ -61,7 +77,7 @@ export function collectEvidence(project,libraries){
  const savedByKey=new Map();for(const entry of project.evidence||[]){const key=identity(entry.rate);if(!savedByKey.has(key))savedByKey.set(key,entry);}
  const detailIndexes=new Map();
  const detail=(lib,key)=>{if(!lib)return [];if(!detailIndexes.has(lib)){const index=new Map();for(const [k,rows] of lib.details||[])if(!index.has(k))index.set(k,rows);detailIndexes.set(lib,index);}return detailIndexes.get(lib).get(key)||[];};
- const itemIndexes=new Map(),visited=new Set();
+ const itemIndexes=new Map(),visited=new Set(),quotes=new Map();
  const candidates=(lib,code)=>{if(!lib)return [];if(!itemIndexes.has(lib)){const index=new Map();for(const r of lib.items||[]){if(r.table==='EstMainDat')continue;const values=index.get(r.code)||[];values.push(r);index.set(r.code,values);}itemIndexes.set(lib,index);}return itemIndexes.get(lib).get(code)||[];};
  const same=(a,b)=>norm(a.name)===norm(b.name)&&norm(a.spec)===norm(b.spec)&&unitNorm(a.unit)===unitNorm(b.unit);
  const prefixOf=rate=>rate.machineInputs||rate.table==='MachTitleDat'?'MachMainDat':({일위대가:'HeadMainDat',단가산출:'CostMainDat',장비:'MachMainDat'}[rate.category]||({U:'HeadMainDat',D:'CostMainDat',E:'MachMainDat'}[rate.code?.[0]]));
@@ -73,18 +89,47 @@ export function collectEvidence(project,libraries){
   const key=identity(rate),walkKey=JSON.stringify([key,rate.library,rate.sourceComponent]);if(visited.has(walkKey))return;visited.add(walkKey);
   if(visited.size>10000)throw Error('단가 근거가 너무 많습니다. 공사를 나누어 저장하세요.');
   const lib=resolveRateLibrary(rate,libraries)||(rate.resourcePricing?.original?resolveRateLibrary(rate.resourcePricing.original,libraries):null)||parentLib,saved=savedByKey.get(key),prefix=prefixOf(rate),rows=saved?.rows?.length?saved.rows:detail(lib,prefix+':'+rate.code);
-  if(!seen.has(key)&&(top||rows.length||['bigo','remark','quotePages'].some(k=>Object.hasOwn(rate,k)))){seen.add(key);evidence.push({rate,rows});}
+  // Keep only the codes needed to rebuild this assembly without the original library.
+  let references=saved?.references;
+  if(!references&&lib&&rows.length&&!rate.components){
+   references=[...new Set(rows.map(r=>r.Code).filter(Boolean))].flatMap(code=>candidates(lib,code)).map(item=>{
+    const {code,table,category,name,spec,unit,labor,material,expense,other,total}=item;
+    const ref={code,table,category,name,spec,unit,labor,material,expense,other,total};
+    if(code===rate.code&&table==='MachTitleDat')ref.machineBasis=item.machineBasis;
+    return ref;
+   });
+  }
+  let snapshot;
+  if(!seen.has(key)){
+   seen.add(key);
+   const sourceOrder=saved?.sourceOrder??candidates(lib,rate.code)[0]?.record;
+   const quote=saved?.quote??materialQuote(rate,lib,quotes);
+   snapshot={rate,rows,...(sourceOrder!=null?{sourceOrder}:{}),...(quote?{quote}:{}),...(references?.length?{references}:{})};evidence.push(snapshot);
+  }
   // Save only dependencies actually used by this assembly. Resource price
   // snapshots already live in components; copying the entire DB would bloat
   // every save and could replace a historical source with a new monthly DB.
-  let editable=rate;if(!rate.components&&prefix&&rows.length){try{editable=editableAssembly(rate,rows,lib?.items||[]);}catch{return;}}
+  let editable=rate;
+  if(!rate.components&&prefix&&rows.length){
+   try{editable=evidenceAssembly(rate,rows,references||lib?.items||[]).editable;}
+   catch{
+    // Preserve the exact original dependencies for unconverted raw EST text.
+    if(snapshot){
+     const fallback=saved?.rawReferences||[...new Set(rows.filter(r=>!r.TitleCode&&r.Code).map(r=>r.Code))]
+      .map(code=>candidates(lib,code)).filter(matches=>matches.length===1).map(matches=>matches[0]);
+     if(fallback.length)snapshot.rawReferences=fallback;
+     for(const ref of fallback)visit(ref,lib,depth+1);
+    }
+    return;
+   }
+  }
   if(!editable.components?.length)return;
   let calc;try{calc=calculateAssemblyDetailed(editable.components,editable.calculation||{});}catch{/* Keep explicit used parts even when a custom formula needs review. */}
   for(const [i,part] of editable.components.entries()){
    if(part.kind||part.machineOwnership||!aggregateCalculation(part))continue;
    if(!manualCalculation(part)&&Number(calc?.rows[i]?.qty??part.qty)===0)continue;
    if(rate.sourceComponent&&calc?.rows[i]?.amount&&!calc.rows[i].amount[rate.sourceComponent])continue;
-   const matches=candidates(lib,part.code),original=matches.find(r=>same(r,part))||(matches.length===1&&norm(part.name)==='주연료'?matches[0]:null);
+   const matches=references?.filter(r=>r.code===part.code)??candidates(lib,part.code),original=matches.find(r=>same(r,part))||(matches.length===1&&norm(part.name)==='주연료'?matches[0]:null);
    const child={...(original?{category:original.category,table:original.table}:{}),...part,source:part.priceReference?.source||part.source||rate.source,library:part.library||rate.library,total:costKeys.reduce((n,k)=>n+Number(part[k]||0),0)};
    if(!child.components&&!prefixOf(child)&&!['자재','노임'].includes(child.category)&&!/^L|^M/.test(child.code||''))continue;
    visit(child,lib,depth+1);

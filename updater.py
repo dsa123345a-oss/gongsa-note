@@ -331,6 +331,20 @@ def replace_executable(source, target, expected, old_expected, attempts=120, del
     return backup
 
 
+def restore_executable(backup, target, expected, attempts=20, delay=.25):
+    # Windows can keep the new executable locked briefly even after it exits.
+    for attempt in range(attempts):
+        if sha256(backup) != expected:
+            raise ValueError('기존 프로그램 백업이 변경되었습니다.')
+        try:
+            os.replace(backup, target)
+            return
+        except PermissionError:
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(delay)
+
+
 def apply_update(plan_path):
     source = Path(sys.executable).resolve()
     plan_path = Path(plan_path).resolve()
@@ -360,7 +374,12 @@ def apply_update(plan_path):
         atomic_json(source.parent.parent / 'result.json', {'version': version, 'status': 'started' if ready else 'startup-pending'})
     except Exception as error:
         if backup:
-            os.replace(backup, target)
+            try:
+                restore_executable(backup, target, plan['old_sha256'])
+            except (OSError, ValueError) as restore_error:
+                message = f'이전 버전 자동 복구 실패. 백업 위치 {backup} ({restore_error})'
+                atomic_json(source.parent.parent / 'result.json', {'version': version, 'status': 'failed', 'message': message, 'restored': False})
+                raise RuntimeError(message) from restore_error
         atomic_json(source.parent.parent / 'result.json', {'version': version, 'status': 'failed', 'message': str(error), 'restored': bool(backup)})
         # If the replacement failed, re-open the old application automatically.
         if target.is_file() and sha256(target) == plan['old_sha256']:

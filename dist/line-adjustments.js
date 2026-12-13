@@ -33,14 +33,18 @@ export function resolveLineAdjustments(input){
  const lines=input.map(l=>({...l})),warnings=[];
  for(let i=0;i<lines.length;i++){
   const l=lines[i];validateAdjustment(l);if(!l.surcharge||l.exclude)continue;
-  const s=l.surcharge;let sources=[];
+  const s=l.surcharge;let sources=[];delete l.pendingBasisIds;
   try{
    if(s.scope==='selected'){
     sources=s.sourceIds.map(id=>{const j=lines.findIndex(x=>x.id===id);if(j<0||j>=i||lines[j].level)throw Error('기준 행이 삭제되었거나 할증 뒤로 이동했습니다.');return lines[j];});
    }else{const {start}=scopeRange(lines,i-1,s.scope==='group'?1:2);sources=lines.slice(start+1,i).filter(x=>!x.level);}
    sources=sources.filter(x=>aggregateCalculation(x)&&(x.bucket||'direct')==='direct'&&(!x.surcharge||s.includeSurcharges));
    if(!sources.length)throw Error('계산할 기준 행이 없습니다.');
-   if(sources.some(x=>!amount(x)))throw Error('기준 행의 단가 또는 수량이 미확정입니다.');
+   const pending=sources.filter(x=>!amount(x));
+   if(pending.length){
+    l.pendingBasisIds=pending.map(x=>x.id);
+    throw Error('기준 행의 단가 또는 수량이 미확정입니다. '+pending.slice(0,3).map(x=>[x.name,x.spec].filter(Boolean).join(' ')).join(', ')+(pending.length>3?' 외 '+(pending.length-3)+'건':''));
+   }
    let components=null;
    if(s.kpAllowance){
     const a=s.kpAllowance,totalQty=sources.reduce((n,x)=>n+x.qty,0);
@@ -59,7 +63,7 @@ export function resolveLineAdjustments(input){
    l.surcharge={...s,resolvedSourceIds:sources.map(x=>x.id),baseValue:base,bidPercents};
    l.rate={name:l.name,spec:l.spec,unit:'%',source:'내역 할증',code:'PERCENT',labor:0,material:0,expense:0,other:0,...(components?Object.fromEntries(adjustmentKeys.map(k=>[k,components[k]])):{[s.target]:base}),total:base};
    l.factor=.01;l.bidPercent=100;l.bidMethod='unit';l.status='confirmed';l.unit='%';delete l.adjustmentWarning;
-  }catch(e){l.surcharge={...s,bidPercents:[]};l.status='proposed';l.rate=null;l.adjustmentWarning=e.message;warnings.push(l.name+' · '+e.message);}
+  }catch(e){l.surcharge={...s,bidPercents:[]};delete l.surcharge.baseValue;delete l.surcharge.resolvedSourceIds;l.status='proposed';l.rate=null;l.adjustmentWarning=e.message;warnings.push(l.name+' · '+e.message);}
  }
  return {lines,warnings};
 }

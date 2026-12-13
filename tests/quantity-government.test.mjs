@@ -25,8 +25,49 @@ test('기존 수량 시트의 관급자재가 있으면 다른 시트보다 우�
  const sheets=[government('수량','D15',2),government('관로도','D50',8)],selected=extractQuantities(sheets[0]);
  const result=supplementGovernmentQuantities(sheets,0,selected);
  assert.deepEqual(result.rows,selected.rows);assert.equal(result.governmentSupplement.added,0);assert.deepEqual(result.governmentSupplement.sourceSheets,[]);
+ assert.equal(result.governmentSupplement.warnings.length,1);
+ assert.match(result.governmentSupplement.warnings[0],/D15 2개 .*수량!B6.*\n.*D50 8개 .*관로도!B6/);
+ assert.deepEqual(supplementGovernmentQuantities(sheets,0,result),result);
  const missing=[empty(),government()],once=supplementGovernmentQuantities(missing,0),twice=supplementGovernmentQuantities(missing,0,once);
  assert.deepEqual(twice,once);
+});
+
+test('수량·관로도에 같은 관급자재가 있고 배관공에 설치비가 있어도 정상이다',()=>{
+ const sheets=[sheet('수량',[
+  {group:'3.배관공',name:'계량기보호통 설치'},{group:'3.배관공',name:'계량기 설치'},
+  {name:'계량기 보호통',spec:'D20 × H800'},{name:'수도계량기',spec:'20A',qty:2}
+ ]),sheet('토공',[]),sheet('관로도',[
+  {spec:'D20mm'},{name:'계량기보호함',spec:'D20'},{spec:'20SU'}
+ ])];
+ const result=supplementGovernmentQuantities(sheets,0);
+ assert.deepEqual(result.governmentSupplement.warnings,[]);
+ assert.equal(result.rows.filter(r=>r.bucket==='government').length,2);
+ assert.equal(result.rows.filter(r=>r.bucket==='direct').length,2);
+ assert.equal(result.rows.at(-1).qty,2);
+});
+
+test('자재별로 수량을 합산하고 차이가 난 원본 셀만 보여주며 수량은 고치지 않는다',()=>{
+ const sheets=[sheet('수량',[{qty:2},{qty:2},{name:'계량기보호함'}]),government('관로도','D20',2)];
+ const selected=extractQuantities(sheets[0]),result=supplementGovernmentQuantities(sheets,0,selected);
+ const [warning]=result.governmentSupplement.warnings;
+ assert.match(warning,/4개 .*수량!B5.*수량!B6.*\n.*2개 .*관로도!B6/);
+ assert.doesNotMatch(warning,/보호함/);
+ assert.deepEqual(result.rows,selected.rows);
+});
+
+test('같은 자재비가 배관공과 관급에 함께 있으면 두 원본 셀을 표시하고 삭제하지 않는다',()=>{
+ const sheets=[sheet('수량',[{group:'3.배관공',name:'계량기보호함',spec:'D15 x H800'},{name:'계량기보호함',spec:'D15*H800'}]),sheet('관로도',[{name:'계량기보호통',spec:'D15×H800mm'}])];
+ const result=supplementGovernmentQuantities(sheets,0);
+ assert.equal(result.governmentSupplement.warnings.length,1);
+ assert.match(result.governmentSupplement.warnings[0],/직접공사비.*수량!B5.*관급자재.*수량!B6/);
+ assert.deepEqual(result.rows.map(r=>r.bucket),['direct','government']);
+});
+
+test('관급 칸에 설치 일위를 참조한 경우 관로도 자재로 덮어쓰지 않는다',()=>{
+ const sheets=[sheet('수량',[{name:'계량기 설치'}]),sheet('관로도',[{}])];
+ const result=supplementGovernmentQuantities(sheets,0);
+ assert.match(result.governmentSupplement.warnings.join(' '),/작업비.*계량기 설치/);
+ assert.deepEqual(result.rows.map(r=>r.name),['계량기 설치']);
 });
 
 test('여러 시트에 같은 관급목록이 반복되면 한 번만 보충한다',()=>{
@@ -77,5 +118,5 @@ test('같은 자재의 다른 수량·단위는 기존 행으로 오인하여 �
 
 test('관급 수량 수식 미계산 행도 보존하고 확인 경고를 표시한다',()=>{
  const source=sheet('관로도',[{qty:{value:'',formula:'UNSUPPORTED()',cached:false,calculationError:'계산 불가'}}]),result=supplementGovernmentQuantities([empty(),source],0);
- assert.equal(result.governmentSupplement.added,1);const added=result.rows.at(-1);assert.equal(added.qty,null);assert.equal(added.formula,'UNSUPPORTED()');assert.equal(added.cached,false);assert.equal(added.quantityError,'계산 불가');assert.equal(added.source,'관로도!B5 / D5');assert.match(result.governmentSupplement.warnings.join(' '),/미계산/);
+ assert.equal(result.governmentSupplement.added,1);const added=result.rows.at(-1);assert.equal(added.qty,null);assert.equal(added.formula,'UNSUPPORTED()');assert.equal(added.cached,false);assert.equal(added.quantityError,'계산 불가 · 관로도!D5');assert.equal(added.source,'관로도!B5 / D5');assert.match(result.governmentSupplement.warnings.join(' '),/미계산/);
 });

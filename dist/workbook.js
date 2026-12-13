@@ -32,7 +32,13 @@ export async function readWorkbook(input,options={}){
 }
 const val=(r,c)=>r.cells[c]?.value??'';
 function colIndex(c){let n=0;for(const s of c)n=n*26+s.charCodeAt(0)-64;return n;}
+import {cutLength} from './quantity-matching.js';
+import {asphaltTonnes} from './legacy-matching.js';
+import {blockFactor,splitBlockWork} from './quantity-blocks.js';
+import {pavementDepth} from './design-matching.js';
+import {quantityDiagnosis} from './quantity-errors.js';
 export function extractQuantities(sheet){
+ const diagnose=quantityDiagnosis(sheet),byRow=new Map(sheet.rows.map(r=>[r.index,r]));
  const result=[],maps=[];let title='',location='';
  const hasHeader=sheet.rows.some(r=>Object.values(r.cells).some(c=>/^(공\s*종|품\s*목|품\s*명)$/.test(String(c.value).trim())));
  if(!hasHeader&&sheet.rows.some(r=>String(val(r,'A')).startsWith('수량산출서'))&&sheet.rows.some(r=>/^\d+\s*[.]/.test(String(val(r,'A')))&&String(val(r,'D')).trim()&&typeof val(r,'AD')==='number'&&/^(개소|개|조|식|m|M|㎥|㎡|m2|m3|톤|TON|ton|대|인|일|시간|HR)$/.test(String(val(r,'AG')).trim())))maps.push({name:'D',spec:'M',quantity:'AD',unit:'AG',group:'A',header:0});
@@ -41,7 +47,7 @@ export function extractQuantities(sheet){
   if(r.index<=4){const label=String(val(r,'A')).replace(/\s/g,''),value=String(val(r,'E')||val(r,'C'));if(label.includes('공사명'))title=value;if(label.includes('위치')){location=value;if(!title)title=value;}}
   const headers=Object.entries(r.cells).filter(([,c])=>/^(공\s*종|품\s*목|품\s*명)$/.test(String(c.value).trim()));
   for(const[col]of headers){const ci=colIndex(col),cells=Object.entries(r.cells).filter(([c])=>colIndex(c)>ci).sort((a,b)=>colIndex(a[0])-colIndex(b[0]));
-   const spec=cells.find(([,x])=>String(x.value).trim()==='규격')?.[0],quantity=cells.find(([,x])=>String(x.value).trim()==='수량')?.[0];let unit=cells.find(([,x])=>String(x.value).trim()==='단위')?.[0];
+   const spec=cells.find(([,x])=>/^규\s*격$/.test(String(x.value).trim()))?.[0],quantity=cells.find(([,x])=>/^수\s*량$/.test(String(x.value).trim()))?.[0];let unit=cells.find(([,x])=>/^단\s*위$/.test(String(x.value).trim()))?.[0];
    // Older sheets omit the unit heading in both side-by-side blocks. Infer
    // only a nearby column containing units on actual numeric quantity rows.
    if(!unit&&quantity){const qi=colIndex(quantity),counts=new Map();
@@ -56,7 +62,51 @@ export function extractQuantities(sheet){
    const g=String(val(r,m.group)).trim();if(g&&!/구\s*분/.test(g)){if(g!==m.currentGroup)m.pending=null;m.currentGroup=g;}
    let name=String(val(r,m.name)).trim(),spec=String(val(r,m.spec)).trim(),nameRef=m.name+r.index;
    if(!spec&&m.spec&&m.basis){const alternate=Object.entries(r.cells).find(([c,v])=>colIndex(c)>colIndex(m.spec)&&colIndex(c)<colIndex(m.basis)&&/^(?:D|DN|Φ|φ|ø)?\s*\d+\s*(?:A|SU|mm)?$/i.test(String(v.value).trim()));if(alternate)spec=String(alternate[1].value).trim();}
-   const q=r.cells[m.quantity],unit=String(val(r,m.unit)).trim(),hasQuantity=q&&(typeof q.value==='number'||q.formula);
+   // Legacy B/C/F/S/U sheets put a standalone specification in the first
+   // basis cell. Never promote a calculation, dimension factor or quantity.
+   const basisCell=r.cells[m.basis],legacy=String(basisCell?.value??'').trim();
+   // Only accept a standalone label for the corresponding item, not a
+   // dimension in a calculation or a value from the other table.
+   const col=m.name==='B'&&m.spec==='C'&&m.quantity==='S'&&m.unit==='U'?'F':
+    m.name==='D'&&m.spec==='H'&&m.quantity==='AD'&&m.unit==='AG'?'M':null;
+   if(!spec&&col&&!r.cells[col]?.formula&&!r.cells[m.spec]?.formula){
+    const label=String(val(r,col)).trim(),v=label.replace(/\s/g,''),n=name.replace(/\s/g,'');
+    if(n==='관보온'&&/^D\d+(?:mm)?[x×*,/](?:T=?(?:25|50)(?:mm)?|(?:25|50)T)$/i.test(v)||
+       /^제수변철개(?:철거및설치|설치)?$/.test(n)&&/^(?:[2이]단철개|중형철개|일체형\(중형철개\))$/.test(v)||
+       n==='레미콘타설'&&/^인력운반(?:타설)?$/.test(v))spec=label;
+   }
+   // The left table may mirror four columns of the material table.
+   // Require one source row, and verify each reference and its saved value.
+   let mirrorError='';
+   const oldForm=m.name==='B'&&m.spec==='C'&&m.basis==='F'&&m.quantity==='S'&&m.unit==='U';
+   if(!spec&&!r.cells[m.spec]?.formula&&oldForm&&/자재|재료/.test(m.currentGroup||'')&&basisCell?.formula){
+    const ref=c=>String(r.cells[c]?.formula||'').replace(/\$/g,'').replace(/^=/,'').toUpperCase();
+    const id=ref('F').match(/^X([1-9]\d*)$/)?.[1],src=byRow.get(Number(id));
+    if(src&&[['B','W'],['F','X'],['S','AH'],['U','AI']].every(([to,from])=>
+     ref(to)===from+id&&src.cells[from]?.type!=='e'&&src.cells[from]?.value===r.cells[to].value)&&
+     /^D\d+(?:mm)?(?:\/T(?:25|50)(?:mm)?)?$/i.test(legacy))spec=legacy;
+    else if(/^W\d+$/.test(ref('B'))&&legacy&&legacy!=='0')mirrorError='원본 자재표 규격과 참조 행 확인 · '+sheet.name+'!'+basisCell.ref;
+   }
+   if(!spec&&oldForm&&!basisCell?.formula&&!r.cells[m.spec]?.formula){
+    const compact=name.replace(/\s/g,''),label=legacy.replace(/\s/g,'');
+    if(compact==='콘크리트포장'&&label==='인력비빔'||
+      compact==='아스콘'&&/자재|재료/.test(m.currentGroup||'')&&/^(?:표층|기층)용?$/.test(label)||
+      /^(?:무근콘리트|무금콘크리트|무근콘크리트)$/.test(compact)&&label==='인력비빔'||
+      /^소형[갑감]압변설치$/.test(compact)&&/^D\d+(?:mm)?$/i.test(label)||
+      compact==='합판거푸집'&&/^\d+회\(소규모\)$/.test(label)||
+      compact==='임시통행철판'&&/^1\.2[*×x]2\.4$/.test(label))spec=legacy;
+    if(compact==='제수변철개설치'&&label==='일체형중형철개')spec='일체형(중형철개)';
+
+    if(/^폐기물\s*상차$/.test(name)&&/^(?:인력|(?:백호\s*)?0\.2\s*(?:㎥|m³|m3))$/i.test(legacy))spec=legacy==='인력'?legacy:'백호0.2㎥';
+    if(/^레미콘\s*타설/.test(name)&&legacy==='무근구조물')spec=legacy;
+    const diameter=/^(?:(?:D[N]?|Φ|Ø)\s*\d+(?:\.\d+)?(?:\s*(?:mm|A|SU))?|\d+(?:mm|A|SU))(?:\s*[x×*]\s*(?:D|Φ)?\d+(?:mm|A|SU)?)?$/i;
+    if(diameter.test(legacy)&&/관|소켓|밸브|제수변|계량기|수도미터|접합|파이프|부싱|엘보|새들|니플|플랜지|압륜|티|보온|sts|pe|xl|pvc/i.test(name)
+      ||/^레미콘$/.test(name)&&/^\d{2}-\d{2}-\d{2}$/.test(legacy)
+      ||/운반/.test(name)&&/^덤프(?:트럭)?\s*\d+(?:\.\d+)?\s*(?:톤|ton)$/i.test(legacy)
+      ||/폐(?:기물|콘크리트|아스콘)/.test(name)&&/^(?:북면|죽변면?|울진읍?|근남면?|매화면?|기성면?|평해읍?|온정면?|후포면?)$/.test(legacy))spec=legacy;
+   }
+   const q=r.cells[m.quantity],unit=String(val(r,m.unit)).trim(),hasQuantity=q&&(typeof q.value==='number'||q.formula||unit&&String(q.value??'').trim());
+   if(m.name==='D'&&m.quantity==='AD'&&spec===String(val(r,'M')).trim()&&blockFactor(name,r,q))spec='';
    const pavementLabel=Object.entries(r.cells).filter(([c,v])=>colIndex(c)>colIndex(m.name)&&colIndex(c)<colIndex(m.quantity)&&/^(아스팔트|아스콘|콘크리트)$/.test(String(v.value).trim())&&!v.formula)[0]?.[1].value;
    if(name){m.pending=null;if((!hasQuantity&&/깨기|절단|철거|포설|포장|터파기|되메우기|다짐/.test(name))||(/깨기|절단/.test(name)&&pavementLabel))m.pending={name,spec:pavementLabel===spec?'':spec,nameRef};
     if(pavementLabel&&/깨기|절단/.test(name)){if(!name.includes(pavementLabel))name=pavementLabel+name;if(spec===pavementLabel)spec='';}}
@@ -67,15 +117,21 @@ export function extractQuantities(sheet){
     const label=pavementLabel||Object.entries(r.cells).filter(([c,v])=>colIndex(c)>colIndex(m.spec||m.name)&&colIndex(c)<colIndex(m.quantity)&&/^[가-힣]/.test(String(v.value).trim())&&!v.formula).sort((a,b)=>colIndex(a[0])-colIndex(b[0]))[0]?.[1].value;
     if(label){name=m.pending.name.includes(String(label).trim())?m.pending.name:String(label).trim()+m.pending.name;spec=m.pending.spec;nameRef=m.pending.nameRef;}
    }
-   if(!name||/^(공\s*종|품\s*목|합계|소계)$/.test(name)||!q||(typeof q.value!=='number'&&!q.formula))continue;
-   const group=m.currentGroup||'미분류',bucket=/관급/.test(group)?'government':/폐기물처리/.test(group)?'waste':/수수료|부담금/.test(group)?'fees':'direct';
-   const quantity=typeof q.value==='number'?cleanNumber(q.value):null;
-   const specCell=r.cells[m.spec],specError=specCell?.formula&&!specCell.cached&&!specCell.calculated?specCell.calculationError||'규격 수식 미계산':'';
-   result.push({id:crypto.randomUUID(),group,name,spec,unit,qty:quantity,sourceQty:quantity,source:`${sheet.name}!${nameRef} / ${q.ref}`,formula:q.formula,cached:q.cached,quantityCalculated:!!q.calculated,quantityError:quantity===null?q.calculationError||'수량 수식 미계산':'',specFormula:specCell?.formula||'',specError,rate:null,status:'unmatched',bucket,factor:1,exclude:q.value===0,note:quantity===null?'수량 수식을 계산하지 못했습니다: '+(q.calculationError||'저장 계산값 없음')+'. 원본 수식 또는 수량을 확인하세요.':specError?'규격 수식 확인 필요: '+specError:''});
+   if(!name||/^(공\s*종|품\s*목|합계|소계)$/.test(name)||!hasQuantity)continue;
+   let group=m.currentGroup||'미분류',bucket=/관급/.test(group)?'government':/폐기물처리/.test(group)?'waste':/수수료|부담금/.test(group)?'fees':'direct';
+   if(/^현장점검(?:비)?$/.test(name.replace(/\s/g,''))&&/부대공|현장점검/.test(group)&&unit==='식'&&!spec){
+    group='현장점검비';bucket='waste';
+   }
+   const quantity=q.type!=='e'&&typeof q.value==='number'?cleanNumber(q.value):null;
+   const quantityError=quantity==null?diagnose(q):'';
+   const specCell=r.cells[m.spec],specError=mirrorError||(specCell?.type==='e'?'원본 규격 오류 · '+sheet.name+'!'+specCell.ref+' '+specCell.value:
+    specCell?.formula&&!specCell.cached&&!specCell.calculated?specCell.calculationError||'규격 수식 미계산':'');
+
+   result.push({id:crypto.randomUUID(),group,name,spec,unit,qty:quantity,sourceQty:quantity,...(/절단/.test(name)&&cutLength(r,q)?{cutLength:true}:{}),...(name.replace(/\s/g,"")==="아스콘"&&asphaltTonnes(r,q)?{asphaltTonnes:true}:{}),...(/콘크리트\s*포장/.test(name)?{pavementDepthCm:pavementDepth(r,q)}:{}),source:`${sheet.name}!${nameRef} / ${q.ref}`,formula:q.formula,cached:q.cached,quantityCalculated:!!q.calculated,quantityError,specFormula:specCell?.formula||'',specError,rate:null,status:'unmatched',bucket,factor:1,exclude:quantity===0,note:quantity===null?quantityError+'. 원본 수식 또는 수량을 확인하세요.':specError?'규격 수식 확인 필요: '+specError:''});
   }
  }
  result.sort((a,b)=>{const an=parseInt(a.group)||99,bn=parseInt(b.group)||99;return an-bn;});
- return {rows:attachQuantityContracts(sheet,result),title,location,workConnectionJoints:workConnectionJoints(sheet.workConnectionJoints)};
+ return {rows:splitBlockWork(attachQuantityContracts(sheet,result)),title,location,workConnectionJoints:workConnectionJoints(sheet.workConnectionJoints)};
 }
 const xml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'');
 function col(n){let s='';while(n){n--;s=String.fromCharCode(65+n%26)+s;n=Math.floor(n/26);}return s;}

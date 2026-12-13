@@ -1,3 +1,4 @@
+import {releaseEstVat} from './est-contract-rounding.js';
 import {aggregateCalculation} from './calculation-modes.js';
 import {totals,synchronizeLinkedCosts,truncateProduct,truncateQuotient,norm,unitNorm} from './calc.js';
 import {originalProfitCharge} from './profit-adjustment.js';
@@ -50,15 +51,18 @@ export function procurementFee(government,rate,digits=0){
  const pure=truncateProduct(base,pct,.01),unit=10**d,rounded=Math.ceil((base+pure)/unit)*unit;
  return {base,pure,rounding:rounded-base-pure,total:rounded-base};
 }
+import {roundingBasis,beginEstRevision} from './est-revision.js';
 export function reverseContract(project,target){
+ if(project.estImport&&project.charges.some(c=>c.estWatch))project=synchronizeLinkedCosts(beginEstRevision(project));
  const goal=number(target,'목표 도급액'),p=structuredClone(project),idx=p.charges.findIndex(c=>c.key==='profit');if(idx<0)throw Error('이윤 항목이 필요합니다.');
+ p.charges=p.charges.map(c=>releaseEstVat(c));
  const limit=originalProfitCharge(p.charges[idx]);p.charges[idx]=limit;
  const original=totals(p.lines,p.charges),max=original.charges[idx].amount;
  if(original.missing)throw Error('미연결 단가·수량을 확인한 뒤 역산하세요.');
  const calc=x=>{p.charges[idx]={...limit,link:undefined,ruleSet:undefined,formula:undefined,base:'fixed',fixed:x};return totals(p.lines,p.charges).contract;};
  if(goal>original.contract||goal<calc(0))throw Error(`이윤 한도에서 가능한 도급액은 ${calc(0).toLocaleString('ko-KR')}~${original.contract.toLocaleString('ko-KR')}원입니다.`);
  let lo=0,hi=max;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(calc(mid)<=goal)lo=mid;else hi=mid-1;}
- let actual=calc(lo);const adjustment=p.charges[idx].adjustment={original:limit,target:goal,actual,difference:goal-actual};
+ let actual=calc(lo);const adjustment=p.charges[idx].adjustment={inputBasis:roundingBasis(p.lines),original:limit,target:goal,actual,difference:goal-actual};
  adjustment.vatRounding=makeEstVatRounding(p.charges,totals(p.lines,p.charges),lo,goal);
  actual=totals(p.lines,p.charges).contract;adjustment.actual=actual;adjustment.difference=goal-actual;p.ratesReviewed=false;
  return {project:validateProject(synchronizeLinkedCosts(p)),profit:lo,actual,difference:goal-actual,vatRounding:adjustment.vatRounding?1:0,maximum:limit};

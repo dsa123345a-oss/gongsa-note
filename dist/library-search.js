@@ -23,7 +23,7 @@ function remember(map,key,value){if(map.size>=16)map.delete(map.keys().next().va
 // EST keeps both a source rate and the estimate rows which use that rate.
 // Collapse only identical imported snapshots in the all-category search of
 // ONE library. Explicit estimate-category searches still expose the originals.
-function collapseEstimateCopies(items,category){
+export function collapseEstimateCopies(items,category){
  if(category)return items;
  const codes=new Set(items.filter(i=>i.table==='EstMainDat').map(i=>i.code));
  if(!codes.size)return items;
@@ -31,7 +31,7 @@ function collapseEstimateCopies(items,category){
  const key=i=>{
   if(!i.code||['manual','components','calculation','resourcePricing','evidenceBid','sourceComponent'].some(k=>i[k]!=null&&i[k]!==false))return null;
   if(!['labor','material','expense','other','total'].every(k=>Number.isFinite(i[k])))return null;
-  return JSON.stringify([i.code,plain(i.name),specNorm(i.spec),unitNorm(i.unit),i.labor,i.material,i.expense,i.other,i.total,!!i.government]);
+  return JSON.stringify([i.code,plain(i.name),specNorm(i.spec),unitNorm(i.unit).replace(/당$/,''),i.labor,i.material,i.expense,i.other,i.total,!!i.government]);
  };
  const sourceTables=new Set(['CostTitleDat','HeadTitleDat','MachTitleDat','StuffcDat','LaborcDat','SilJukDat']);
  const sources=new Set(items.filter(i=>sourceTables.has(i.table)&&codes.has(i.code)).map(key).filter(Boolean));

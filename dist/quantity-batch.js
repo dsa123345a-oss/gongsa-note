@@ -55,7 +55,7 @@ export function buildQuantityProject(project,entries,{append=false,numbered=fals
  const prior=next.lines.length;
  if(!prior){
   // A replacement belongs to the incoming application, not the preceding one.
-  delete next.supplyFees;delete next.workType;
+  delete next.supplyFees;delete next.burdenPending;delete next.workType;
   if((project.workType==='emergency'||/긴급|보수/.test(project.title||''))&&[10_000_000,EMERGENCY_CONTRACT_LIMIT].includes(next.contractLimit))delete next.contractLimit;
   const kind=quantityImportKind(entries);if(kind)next.workType=kind;
  }

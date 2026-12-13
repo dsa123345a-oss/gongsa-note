@@ -34,12 +34,13 @@ export function collectPrintEvidence(project,libraries=[]){
   // Resolved components are the applied snapshot. Following raw DB codes again
   // would add the obsolete DB prices alongside updated labor/fuel snapshots.
   if(node.parts?.length||node.machine)continue;
-  const lib=libraries.find(l=>l.id===node.rate.library)||libraries.find(l=>l.name===node.rate.source);if(!lib)continue;
+  const lib=libraries.find(l=>l.id===node.rate.library)||libraries.find(l=>l.name===node.rate.source);
+  const sources=node.rawReferences||lib?.items;if(!sources)continue;
   for(const row of node.raw){
    if(!row.Code||row.TitleCode)continue;
-   const key=lib.id+':'+row.Code;
+   const key=(node.rate.library||node.rate.source||lib?.id)+':'+row.Code;
    if(visited.has(key)){for(const child of visited.get(key))child.uses.add(node.rate.name);continue;}
-   const matches=lib.items.filter(i=>i.code===row.Code&&i.table!=='EstMainDat');if(matches.length!==1)continue;
+   const matches=sources.filter(i=>i.code===row.Code&&i.table!=='EstMainDat');if(matches.length!==1)continue;
    const sub=collectPriceEvidence({lines:[{id:'print-reference',name:node.rate.name,status:'confirmed',rate:matches[0]}],evidence:project.evidence},libraries);
    visited.set(key,sub.nodes);
    for(const child of sub.nodes)child.uses.add(node.rate.name);
@@ -76,5 +77,14 @@ export function collectPrintEvidence(project,libraries=[]){
  const nodes=[...distinct.values()],variants=new Map();
  for(const n of nodes){const k=JSON.stringify([category(n),textKey(n.rate.name),textKey(n.rate.spec),unitNorm(n.rate.unit)]);if(!variants.has(k))variants.set(k,[]);variants.get(k).push(n);}
  for(const group of variants.values())if(group.length>1)for(const n of group){const uses=[...new Set([...n.uses].map(u=>u.replace(/^P\d+\s+|^\s*\/\s*/g,'').replace(/\s*\[[^\]]*\]$/,'')))];n.printUsage=uses.slice(0,2).join(', ')+(uses.length>2?' 외 '+(uses.length-2)+'곳':'');}
- return {...graph,nodes};
+ const prices=new Map(),mixedRates=[];
+ if(project.estImport)for(const {kind,rate:r} of nodes){
+  if(!['노임','자재'].includes(kind)||!r.code||!r.total)continue;
+  const k=JSON.stringify([kind,r.library||r.source,r.code,unitNorm(r.unit)]);
+  if(!prices.has(k))prices.set(k,{label:[r.name,r.spec,r.code].filter(Boolean).join(' '),values:new Set()});
+  prices.get(k).values.add(r.total);
+ }
+ for(const {label,values} of prices.values())if(values.size>1)
+  mixedRates.push(label+' · 같은 EST 코드에 적용 단가가 여러 개입니다. '+[...values].map(v=>v.toLocaleString('ko-KR')+'원').join(' / '));
+ return {...graph,nodes,mixedRates,warnings:[...graph.warnings,...mixedRates]};
 }

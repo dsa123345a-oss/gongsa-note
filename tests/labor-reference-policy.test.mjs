@@ -39,6 +39,11 @@ test('없는 자재는 추가 DB 가격을 유지하되 노임은 10월 값을 �
  const {libs,project,rate}=fixture();libs[0].items=libs[0].items.filter(r=>r.category!=='자재');
  const r=createResourcePricer(project,libs,{keepMissing:true}).reprice(rate);
  assert.equal(r.ready,true);assert.equal(r.rate.labor,240);assert.equal(r.rate.material,50);assert.equal(r.warnings[0].retained,true);
+ assert.equal(r.warnings[0].kind,'fallback-reference');assert.equal(r.warnings[0].reference.code,'M-old');
+ libs[1].items.push(leaf('부속','M-other',100,'자재'));
+ const ambiguous=createResourcePricer(project,libs,{keepMissing:true}).reprice(rate);
+ assert.equal(ambiguous.warnings[0].kind,'missing-reference');
+ assert.equal(ambiguous.rate.material,50);
 });
 
 test('삭제되거나 없는 기준 DB는 노임 확정으로 바꾸지 않는다',()=>{

@@ -12,3 +12,13 @@ export function estVatRoundingDelta(charges,charge,base,ordinary){
  const profit=charges.find(c=>c.key==='profit'),a=profit?.adjustment,r=a?.vatRounding;
  return !!r&&charge===charges.at(-1)&&standardInverseVat(charges)&&profit.base==='fixed'&&!profit.formula&&r.profit===profit.fixed&&r.base===base&&r.vat===ordinary+1&&a.target===base+r.vat?1:0;
 }
+
+// An imported VAT adjustment is valid only for the original taxable base.
+// Explicit user amounts and non-standard tax rates do not use this marker.
+export function releaseEstVat(c,base){
+ if(c?.key!=='vat'||!Number.isSafeInteger(c.estVatBase)||c.estVatBase===base||
+    c.base!=='fixed'||c.formula||c.rate!==10||c.fixed!==c.estSource?.amount)return c;
+ const next={...c,base:'contractBeforeVat'};
+ delete next.fixed;delete next.estVatBase;
+ return next;
+}

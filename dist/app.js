@@ -17,7 +17,7 @@ import {setupPriceUpdate} from './price-update-ui.js';
 import {setupQuantityImport} from './quantity-import-ui.js';
 import {setupSupplyFees} from './supply-fees-ui.js';
 import {createProjectHistory} from './project-history.js';
-import {resetCostSheet,insertCostCharge,deleteCostCharge,editCostCharge,connectNamedCostGroup} from './cost-edit.js';
+import {newProjectCharges,setEnvironmentCost,releaseContractRounding,resetCostSheet,insertCostCharge,deleteCostCharge,editCostCharge,connectNamedCostGroup} from './cost-edit.js';
 import {setupWorkspaceWindows} from './workspace-windows.js';
 import {costSheet,costSheetHtml} from './cost-sheet.js';
 import {setupEstLayout} from './est-layout.js';
@@ -35,7 +35,7 @@ import {setupAutoLink,pendingAuto,planAutoLinks,preferredLibrary,incompatibleAut
 import {setupWorkflowTools} from './workflow-tools.js';
 import {budgetStatus} from './workflow-core.js';
 import {setupAdvancedTools} from './advanced-tools.js';
-import {synchronizeLinkedCosts} from './calc.js';
+import {synchronizeLinkedCosts,resolvedSubtotal} from './calc.js';
 import {setupMappedImport} from './mapped-import-ui.js';
 import {quoteDetails} from './reference-details.js';
 import {setupUpdates} from './updates.js';
@@ -51,22 +51,24 @@ import {setupAssembly} from './assembly.js';
 import {setupRaw} from './raw.js';
 import {importEst} from './est.js';
 import {importEstProject} from './est-project.js';
+import {showEstSource} from './est-revision-ui.js';
+import {estMode,profitAlert} from './est-revision.js';
 import {showEstImportReport} from './est-project-ui.js';
 import {setupOriginalEst} from './original-est.js';
-import {norm,unitNorm,cleanNumber,amount,totals,defaultCharges,bidPercent,appliedRate} from './calc.js';
+import {norm,unitNorm,cleanNumber,amount,totals,bidPercent,appliedRate} from './calc.js';
 const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=n=>n==null?'—':displayNumber.format(Number(n));
 const money=n=>n==null?'—':displayMoney.format(Number(n));
 let entryLines=[];
 const entryLine={id:'new-estimate-entry',name:'',spec:'',unit:'',qty:1,group:'',bucket:'direct',status:'unmatched',rate:null,factor:1,exclude:false,source:'직접 입력'};
-const newState=()=>({schema:1,title:'',location:'',quantityFile:'',lines:[],charges:defaultCharges(),ratesReviewed:false,mappings:{}});
+const newState=()=>({schema:1,title:'',location:'',quantityFile:'',lines:[],charges:newProjectCharges(),ratesReviewed:false,mappings:{}});
 let rowSelection=null;
 let selectedLineId=null,workTools=null,workspaceWindows=null,evidenceWorkspace=null,projectHistory=null,selectedCostKey=null;
 let project=newState(),libraries=[],view='estimate',group='',activeLine=null,chosenRate=null,detailIndex=[],saveTimer,priceUpdatePending=null;
 const savedProject=createSavedProjectState(project);
 let storage;try{storage=await createStorage();}catch(e){document.body.innerHTML='<main><h1>작업 자료를 열지 못했습니다.</h1><p>원본 자료를 보존했습니다. 프로그램을 다시 실행해주세요.</p></main>';throw e;}
 let loadedOK=false,changeVersion=0;
-const titleEdits=createDeferredTask(()=>{normalizeSectionTitles(project);renderLines();if(workspaceWindows?.isOpen('summary'))renderSummary();changed(true,'project-title');});
+const titleEdits=createDeferredTask(()=>{normalizeSectionTitles(project);renderLines(renderStats());if(workspaceWindows?.isOpen('summary'))renderSummary();changed(true,'project-title');});
 function editProjectTitle(value,trim=true){
  project.title=trim?String(value).trim():value;
  for(const l of project.lines)if(l.autoHeading==='project')l.name=project.title||'공사명';
@@ -100,6 +102,12 @@ function renderStats(refreshSummary=true){
  for(const l of project.lines.filter(l=>l.surcharge)){const tr=document.querySelector(`#estimateTable tr[data-id="${l.id}"]`);if(!tr)continue;const a=amount(l),r=l.rate;tr.querySelector('.line-total').textContent=a?money(a.total):'미확정';const unit=tr.querySelector('.unit-cost button');if(unit)unit.textContent=r?num(r.total):'—';for(const cell of tr.querySelectorAll('[data-cost-key]'))cell.textContent=a?money(a[cell.dataset.costKey]):'—';for(const cell of tr.querySelectorAll('[data-unit-cost-key]'))cell.textContent=r?num(r[cell.dataset.unitCostKey]):'—';tr.classList.toggle('unconfirmed-row',!a);}
  $('bidState').title=(project.costWarnings||[]).join(' ');if(project.costWarnings?.length)toast(project.costWarnings.join(' '));
  $('bidState').textContent=project.lines.some(l=>l.rate?.evidenceBid)?'근거자료 낙찰 적용':project.lines.some(l=>!l.level&&bidPercent(l)!==100)?'낙찰률 적용 · 내역별 확인':'설계금액 · 낙찰률 미적용';
+ const sourceBtn=$('estOriginBtn'),mode=estMode(project);
+ sourceBtn.hidden=!mode;
+ if(mode){
+  const candidates=project.lines.filter(l=>l.estSource?.emptyCandidate&&l.qty==null&&!l.exclude).length;
+  sourceBtn.textContent='EST 원본 보기 · '+(mode==='source'?'원본 기준':'설계변경')+(candidates?' · 미사용 후보 '+candidates:'');
+ }
  const pending=project.lines.filter(pendingAuto).length;$('reviewAuto').hidden=!pending;$('reviewAuto').textContent=`자동 연결 검토 ${pending}`;
  const included=project.lines.filter(l=>!l.exclude&&!l.level),confirmed=included.filter(l=>amount(l)!==null).length,t=totals(project.lines,project.charges);
  if(refreshSummary&&workspaceWindows?.isOpen('summary')&&!document.activeElement?.closest('#chargeTable'))renderSummary(t);
@@ -114,14 +122,17 @@ function renderStats(refreshSummary=true){
  $('totalHint').classList.toggle('error-text',!!t.missing||!!project.costWarnings?.length);
  $('rowHint').textContent=project.lines.length?`${project.quantityFile||'직접 작성'} · 전체 ${project.lines.length}행`:'품명 칸에 입력하거나 수량산출서를 가져오세요.';
  $('validationText').textContent=t.missing?`${t.missing}건의 단가 또는 수량 확인이 필요합니다. 표시 금액은 확정 항목의 부분합입니다.`:'엑셀 원본 수량 보존 · 확정한 단가로 계산';
- $('validationText').classList.toggle('error-text',!!t.missing);
+ const estWarning=t.charges.map(c=>profitAlert(c)||c.estUnresolved).find(Boolean);
+ if(estWarning)$('validationText').textContent=estWarning+' · 원가계산서를 확인하세요.';
+ else if(!t.missing&&(mode==='revision'||t.charges.some(c=>c.roundingReleased))&&!t.charges.some(c=>c.key==='profit'&&c.adjustment))$('validationText').textContent='설계변경 · 원가 재계산 · 필요 시 도급액 자리맞춤을 적용하세요.';
+ $('validationText').classList.toggle('error-text',!!t.missing||!!estWarning);
  return t;
 }
 function renderLines(computedTotals){
  const groups=[...new Set(project.lines.filter(l=>!l.level).map(l=>l.group))],subtotals=hierarchyTotals(project.lines),hierarchy=hierarchyView(project.lines);
  $('groupFilters').innerHTML=`<button class="chip ${!group?'active':''}" data-group="">전체</button>`+groups.map(g=>`<button class="chip ${group===g?'active':''}" data-group="${esc(g)}">${esc(g)}</button>`).join('');
  const headings=project.lines.filter(l=>l.level),outlineLevel=$('outlineLevel')?.value||'';
- $('projectTree').innerHTML='<button data-group="" class="tree-heading">전체 설계내역</button>'+(headings.length?headings.filter(l=>!outlineLevel||String(l.level)===outlineLevel).map(l=>`<button class="tree-sub" style="padding-left:${8+(hierarchy.get(l.id)?.depth||0)*12}px" data-scroll-id="${l.id}"><b>L${l.level}</b> ${l.separateTail&&separateSectionLabel(l)?esc(separateSectionLabel(l))+' ':''}${esc(l.name)}<small>${money(subtotals.get(l.id)?.total)}</small></button>`).join(''):groups.map(g=>{const t=totals(project.lines.filter(l=>l.group===g),[]);return `<button data-group="${esc(g)}" class="${group===g?'active':''}">▸ ${esc(g)}<small>${money(t.direct+t.government+t.waste+t.fees)}</small></button>`;}).join(''));
+ $('projectTree').innerHTML='<button data-group="" class="tree-heading">전체 설계내역</button>'+(headings.length?headings.filter(l=>!outlineLevel||String(l.level)===outlineLevel).map(l=>`<button class="tree-sub" style="padding-left:${8+(hierarchy.get(l.id)?.depth||0)*12}px" data-scroll-id="${l.id}"><b>L${l.level}</b> ${l.separateTail&&separateSectionLabel(l)?esc(separateSectionLabel(l))+' ':''}${esc(l.name)}<small>${money(subtotals.get(l.id)?.total)}</small></button>`).join(''):groups.map(g=>{const t=resolvedSubtotal(project.lines.filter(l=>l.group===g));return `<button data-group="${esc(g)}" class="${group===g?'active':''}">▸ ${esc(g)}<small>${money(t.direct+t.government+t.waste+t.fees)}</small></button>`;}).join(''));
 
  const show=$('showExcluded').checked,status=$('statusFilter').value;
  const lines=project.lines.filter(l=>(status||!hierarchy.get(l.id)?.hidden)&&(show||!l.exclude||l.surcharge)&&(!group||l.group===group)&&(!status||l.level||(status==='auto'?pendingAuto(l):status==='confirmed'?l.status==='confirmed':l.status!=='confirmed')));
@@ -167,7 +178,9 @@ function renderCatalog(){
 }
 function renderSummary(t=totals(project.lines,project.charges)){$('ratesReviewed').checked=!!project.ratesReviewed;
  $('costProjectName').textContent=project.title||'공사명 미입력';
- $('chargeTable').innerHTML=costSheetHtml(project,{esc,money,computedTotals:t});selectCost(selectedCostKey);
+ const missingEnvironment=!project.charges.some(c=>c.key==='environment');
+ const addEnvironment=missingEnvironment?'<label class="check"><input type="checkbox" data-environment-apply>환경보전비 적용 (직접공사비의 0.5%)</label>':'';
+ $('chargeTable').innerHTML=addEnvironment+costSheetHtml(project,{esc,money,computedTotals:t});selectCost(selectedCostKey);
  $('summaryTotals').textContent=t.missing?`미연결·수량 미확정 ${t.missing}건 제외 부분합`:'확정 내역 기준';
  $('summaryTotals').classList.toggle('error-text',!!t.missing);
 }
@@ -210,7 +223,7 @@ function renderSelected(){$('confirmMatch').disabled=!chosenRate;if(!chosenRate)
 function confirmRate(){if(!chosenRate||!activeLine||!$('matchDialog').open)return;activeLine=project.lines.find(l=>l.id===activeLine.id);if(!activeLine||activeLine.level){$('matchDialog').close();return;}const factor=1;
  if(chosenRate.manual){for(const input of $('selectedRate').querySelectorAll('[data-manual-field]')){const n=Number(input.value);if(input.value===''||!Number.isFinite(n)||n<0){toast('직접 단가를 올바르게 입력하세요.');return;}chosenRate[input.dataset.manualField]=n;}chosenRate.total=['labor','material','expense','other'].reduce((s,k)=>s+chosenRate[k],0);}
  if(!chosenRate.manual)chosenRate=createResourcePricer(project,libraries).reprice(chosenRate).rate;
- try{amount({...activeLine,rate:chosenRate,status:'confirmed',factor});}catch(e){toast(e.message);return;}const originalSignature=signature(activeLine.autoMatch?.before||activeLine);delete activeLine.autoMatch;if(!chosenRate.manual)delete activeLine.manualSeparate;activeLine.rate=structuredClone(chosenRate);if(chosenRate.resourcePricing?.master&&!project.resourcePriceLibrary)project.resourcePriceLibrary={id:chosenRate.resourcePricing.masterId,name:chosenRate.resourcePricing.master};activeLine.name=chosenRate.name;activeLine.spec=chosenRate.spec||'';activeLine.unit=chosenRate.unit||'';activeLine.status=chosenRate.resourcePricing?.ready===false?'proposed':'confirmed';activeLine.factor=factor;project.mappings[originalSignature]={source:chosenRate.source,code:chosenRate.code,name:chosenRate.name,spec:chosenRate.spec,factor};renderLines(renderStats());changed();$('matchTitle').textContent=activeLine.name;$('matchSource').textContent=`현재 내역: ${activeLine.spec||'규격 없음'} · ${num(activeLine.qty)} ${activeLine.unit}`;renderSelected();$('matchDialog').close();toast(resourcePricingMessage(chosenRate));}
+ try{amount({...activeLine,rate:chosenRate,status:'confirmed',factor});}catch(e){toast(e.message);return;}const originalSignature=signature(activeLine.autoMatch?.before||activeLine);delete activeLine.autoMatch;delete activeLine.autoRepair;if(!chosenRate.manual)delete activeLine.manualSeparate;activeLine.rate=structuredClone(chosenRate);if(chosenRate.resourcePricing?.master&&!project.resourcePriceLibrary)project.resourcePriceLibrary={id:chosenRate.resourcePricing.masterId,name:chosenRate.resourcePricing.master};activeLine.name=chosenRate.name;activeLine.spec=chosenRate.spec||'';activeLine.unit=chosenRate.unit||'';activeLine.status=chosenRate.resourcePricing?.ready===false?'proposed':'confirmed';activeLine.factor=factor;project.mappings[originalSignature]={source:chosenRate.source,code:chosenRate.code,name:chosenRate.name,spec:chosenRate.spec,factor};renderLines(renderStats());changed();$('matchTitle').textContent=activeLine.name;$('matchSource').textContent=`현재 내역: ${activeLine.spec||'규격 없음'} · ${num(activeLine.qty)} ${activeLine.unit}`;renderSelected();$('matchDialog').close();toast(resourcePricingMessage(chosenRate));}
 function showDetail(item,lineId=null){
  $('detailTitle').textContent=item.name;
  $('detailSource').textContent=`${item.spec} · ${item.unit} / ${item.source} / ${item.code}`;
@@ -290,11 +303,12 @@ async function openProject(f,token=null){
   toast(repaired?`공사 내역을 열었습니다. 미검토 오연결 ${repaired}건을 해제했으니 단가를 확인하세요.`:'공사 내역을 열었습니다.'+(data.estImport?' EST 원본은 보존되며, 저장하면 공사노트 파일로 저장됩니다.':''));
  }catch(e){toast(e.message);}finally{idle();openingProject=false;$('projectInput').value='';}
 }
+$('estOriginBtn').onclick=()=>showEstSource(project,next=>{project=validateProject(next);render();changed();},()=>$('reverseCostSheet').click());
 const estReportButton=document.createElement('button');estReportButton.id='estImportReport';estReportButton.style.display='none';document.body.append(estReportButton);
 estReportButton.onclick=()=>project.estImport?showEstImportReport(project):toast('현재 작업에는 EST 가져오기 기록이 없습니다.');
 
 const excelSelection=setupExcelSelection({preferences:outputPreferences,getProject:()=>project,getLibraries:()=>libraries,snapshot:()=>({...project,evidence:collectEvidence(project,libraries)}),download,toast});
-async function exportFile(){const t=totals(project.lines,project.charges);if(t.warnings?.length){toast(t.warnings.join(' '));return;}if(!project.lines.some(l=>!l.exclude)){toast('먼저 내역을 추가하세요.');return;}if(t.missing&&!confirm(`미확정 ${t.missing}건은 금액이 빈 상태로 표시됩니다. 검토용 엑셀로 저장할까요?`))return;try{await excelSelection.open();}catch(e){toast(e.message);}}
+async function exportFile(){const t=totals(project.lines,project.charges);if(t.warnings?.length){toast(t.warnings.join(' '));return;}if(!project.lines.some(l=>!l.exclude)){toast('먼저 내역을 추가하세요.');return;}try{await excelSelection.open();}catch(e){toast(e.message);}}
 
 document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>switchView(b.dataset.view));
 document.addEventListener('click',e=>{const close=e.target.closest('[data-close]');if(close)$(close.dataset.close).close();});
@@ -319,8 +333,19 @@ function beginEntry(event){
  activateEntry(event.target.closest('[data-id]')?.dataset.id);
 }
 for(const type of ['input','change','click'])$('estimateTable').addEventListener(type,beginEntry,true);
-$('estimateTable').oninput=e=>{const input=e.target.closest('[data-field="qty"],[data-separate-price]'),row=e.target.closest('[data-id]');if(!input||!row)return;const l=project.lines.find(l=>l.id===row.dataset.id),previous=l.qty,previousRate=l.rate,isPrice=input.hasAttribute('data-separate-price');try{if(isPrice){if(input.value==='')return;Object.assign(l,setSeparateUnitPrice(l,input.value));}else{l.qty=input.value===''?null:cleanNumber(input.value);if(l.qty!=null&&l.qty<0&&!l.deduction)l.qty=null;}const a=amount(l);renderStats();if(isPrice){const rate=appliedRate(l);row.querySelectorAll('[data-unit-cost-key]').forEach(cell=>cell.textContent=num(rate[cell.dataset.unitCostKey]));}row.querySelectorAll('.cost-cell').forEach(cell=>cell.textContent=a?money(a[cell.dataset.costKey]):'—');row.querySelector('.line-total').textContent=a?money(a.total):'미확정';row.classList.toggle('unconfirmed-row',!a);const h=hierarchyTotals(project.lines);for(const tr of $('estimateTable').querySelectorAll('.heading-row')){const value=h.get(tr.dataset.id);if(value){tr.querySelectorAll('[data-cost-key]').forEach(cell=>cell.textContent=money(value[cell.dataset.costKey]));tr.querySelector('[data-heading-total]').textContent=money(value.total);tr.querySelector('[data-heading-note]').textContent=`L${value.level} 공종 소계${value.missing?' · 미확정 '+value.missing+'건':''}`;}}for(const b of $('projectTree').querySelectorAll('[data-scroll-id]')){const small=b.querySelector('small'),value=h.get(b.dataset.scrollId);if(small&&value)small.textContent=money(value.total);}for(const b of $('projectTree').querySelectorAll('[data-group]')){const small=b.querySelector('small');if(small){const t=totals(project.lines.filter(l=>l.group===b.dataset.group),[]);small.textContent=money(t.direct+t.government+t.waste+t.fees);}}changed();}catch(error){l.qty=previous;l.rate=previousRate;input.value=isPrice?previousRate?.total??0:previous??'';toast(error.message);}};
-$('estimateTable').onchange=e=>{if(e.target.matches('[data-separate-price]')){const id=e.target.closest('[data-id]').dataset.id;try{project.lines=project.lines.map(l=>l.id===id?setSeparateUnitPrice(l,e.target.value):l);renderLines(renderStats());changed();}catch(error){toast(error.message);}return;}const input=e.target.closest('[data-field]'),row=e.target.closest('[data-id]');if(!input||!row)return;const l=project.lines.find(l=>l.id===row.dataset.id),f=input.dataset.field;if(f==='qty')return;if(f==='include')l.exclude=!input.checked;else if(f==='level'){const n=Number(input.value);l.level=Number.isInteger(n)&&n>=0&&n<=9?n:0;if(l.level>=2)l.headingScope='direct';}else{l[f]=input.value;if(l.level&&f==='bucket')l.costScope=input.value;if(l.autoHeading==='project'&&f==='name'){project.title=l.name;$('projectTitle').value=l.name;$('desktopProjectTitle').value=l.name;}if(['name','spec','unit'].includes(f)&&!l.manualSeparate){l.status='unmatched';l.rate=null;delete l.autoMatch;}}renderLines(renderStats());changed();};
+$('estimateTable').oninput=e=>{const input=e.target.closest('[data-field="qty"],[data-separate-price]'),row=e.target.closest('[data-id]');if(!input||!row)return;const l=project.lines.find(l=>l.id===row.dataset.id),previous=l.qty,previousRate=l.rate,isPrice=input.hasAttribute('data-separate-price');try{if(isPrice){if(input.value==='')return;Object.assign(l,setSeparateUnitPrice(l,input.value));}else{l.qty=input.value===''?null:cleanNumber(input.value);if(l.qty!=null&&l.qty<0&&!l.deduction)l.qty=null;}const before=project.lines,summary=renderStats();
+ if(summary.missing&&before.some(v=>v.autoMatch&&v.rate)){
+  const linked=new Set(before.filter(v=>v.autoMatch&&v.rate).map(v=>v.id));
+  if(project.lines.some(v=>linked.has(v.id)&&v.autoRepair&&!v.rate)){
+   const raw=input.value,start=input.selectionStart,end=input.selectionEnd;
+   renderLines(summary);
+   const next=$('estimateTable').querySelector('tr[data-id="'+l.id+'"] [data-field="qty"]');
+   if(next&&!isPrice){next.value=raw;next.focus({preventScroll:true});if(start!=null)next.setSelectionRange(start,end);}
+   changed();return;
+  }
+ }
+ const a=amount(l);if(isPrice){const rate=appliedRate(l);row.querySelectorAll('[data-unit-cost-key]').forEach(cell=>cell.textContent=num(rate[cell.dataset.unitCostKey]));}row.querySelectorAll('.cost-cell').forEach(cell=>cell.textContent=a?money(a[cell.dataset.costKey]):'—');row.querySelector('.line-total').textContent=a?money(a.total):'미확정';row.classList.toggle('unconfirmed-row',!a);const h=hierarchyTotals(project.lines);for(const tr of $('estimateTable').querySelectorAll('.heading-row')){const value=h.get(tr.dataset.id);if(value){tr.querySelectorAll('[data-cost-key]').forEach(cell=>cell.textContent=money(value[cell.dataset.costKey]));tr.querySelector('[data-heading-total]').textContent=money(value.total);tr.querySelector('[data-heading-note]').textContent=`L${value.level} 공종 소계${value.missing?' · 미확정 '+value.missing+'건':''}`;}}for(const b of $('projectTree').querySelectorAll('[data-scroll-id]')){const small=b.querySelector('small'),value=h.get(b.dataset.scrollId);if(small&&value)small.textContent=money(value.total);}for(const b of $('projectTree').querySelectorAll('[data-group]')){const small=b.querySelector('small');if(small){const t=resolvedSubtotal(project.lines.filter(l=>l.group===b.dataset.group));small.textContent=money(t.direct+t.government+t.waste+t.fees);}}changed();}catch(error){l.qty=previous;l.rate=previousRate;input.value=isPrice?previousRate?.total??0:previous??'';toast(error.message);}};
+$('estimateTable').onchange=e=>{if(e.target.matches('[data-separate-price]')){const id=e.target.closest('[data-id]').dataset.id;try{project.lines=project.lines.map(l=>l.id===id?setSeparateUnitPrice(l,e.target.value):l);renderLines(renderStats());changed();}catch(error){toast(error.message);}return;}const input=e.target.closest('[data-field]'),row=e.target.closest('[data-id]');if(!input||!row)return;const l=project.lines.find(l=>l.id===row.dataset.id),f=input.dataset.field;if(f==='qty'){if(l.bucket==='government'&&project.lines.some(row=>row.burdenDiameter))renderLines(renderStats());if(l.estSource?.emptyCandidate){if(l.qty!=null)delete l.estUnused;renderLines(renderStats());}return;}if(f==='include'){l.exclude=!input.checked;if(!l.exclude)delete l.estUnused;}else if(f==='level'){const n=Number(input.value);l.level=Number.isInteger(n)&&n>=0&&n<=9?n:0;if(l.level>=2)l.headingScope='direct';}else{l[f]=input.value;if(l.level&&f==='bucket')l.costScope=input.value;if(l.autoHeading==='project'&&f==='name'){project.title=l.name;$('projectTitle').value=l.name;$('desktopProjectTitle').value=l.name;}if(['name','spec','unit'].includes(f)&&!l.manualSeparate){l.status='unmatched';l.rate=null;delete l.autoMatch;delete l.autoRepair;}}renderLines(renderStats());changed();};
 $('estimateTable').onclick=e=>{
  const all=e.target.closest('[data-surcharge-all]'),toggle=e.target.closest('[data-surcharge-toggle]');
  if(all||toggle){try{
@@ -365,20 +390,63 @@ for(const name of ['catalogSearch','categoryFilter','libraryFilter'])$(name).add
 
 $('catalogTable').onclick=e=>{const pager=e.target.closest('[data-db-page]');if(pager){catalogPages.set(pager.dataset.dbPage,(catalogPages.get(pager.dataset.dbPage)||0)+Number(pager.dataset.step));renderCatalog();return;}const d=e.target.closest('[data-detail]'),a=e.target.closest('[data-catalog-add]');if(d)showDetail(detailIndex[Number(d.dataset.detail)]);if(a){const rate=detailIndex[Number(a.dataset.catalogAdd)];project.lines.push({id:crypto.randomUUID(),name:rate.name,spec:rate.spec,unit:rate.unit,qty:1,group:group||'추가 공종',bucket:rate.government?'government':'direct',status:'proposed',rate:null,proposed:rate.id,factor:1,exclude:false,source:'단가 자료실에서 추가'});switchView('estimate');render();changed();openMatch(project.lines.at(-1).id);chosenRate=rate;renderMatches();}};
 $('libraryCards').onclick=async e=>{const main=e.target.closest('[data-main-library]');if(main){for(const l of libraries)l.isMain=l.id===main.dataset.mainLibrary;await put('libraries',libraries);render();$('libraryFilter').value='';renderCatalog();return;}const b=e.target.closest('[data-remove-library]');if(!b)return;if(!confirm('이 프로그램에서 해당 단가 자료를 지울까요? 이미 연결한 내역 단가와 보관한 근거는 유지됩니다.'))return;libraries=libraries.filter(l=>l.id!==b.dataset.removeLibrary);if(libraries.length&&!libraries.some(l=>l.isMain))libraries[0].isMain=true;await put('libraries',libraries);render();};
-$('chargeTable').oninput=e=>{const f=e.target.dataset.chargeField,i=e.target.closest('[data-charge]')?.dataset.charge;if(!['rate','fixed','profitRate','name'].includes(f)||i==null)return;const value=f==='name'?e.target.value:cleanNumber(e.target.value);if(value===null||typeof value==='number'&&(value<0||value>1e14)){e.target.setCustomValidity('0 이상의 숫자를 입력하세요.');return;}e.target.setCustomValidity('');project.charges[i]=editCostCharge(project.charges[i],f,value);project.ratesReviewed=false;$('ratesReviewed').checked=false;renderStats();for(const r of costSheet(project).rows){const row=[...$('chargeTable').querySelectorAll('[data-cost-row]')].find(el=>el.dataset.costRow===r.id);if(!row)continue;row.querySelector('.number').textContent=money(r.amount);const basis=row.querySelector('.cost-basis span');if(basis&&r.charge){basis.textContent=r.charge.link||r.charge.ruleSet?r.basis:r.charge.base==='fixed'?'정액':money(r.charge.baseValue)+' × '+r.charge.rate+'%';basis.title=r.basis;}}changed();};
-$('chargeTable').onchange=e=>{if(e.target.dataset.chargeField==='formula'){const i=Number(e.target.closest('[data-charge]').dataset.charge);try{const next=structuredClone(project);next.charges[i]=editCostCharge(next.charges[i],'formula',e.target.value);project=validateProject(next);renderSummary();renderStats();changed();}catch(error){toast(error.message);e.target.setCustomValidity(error.message);e.target.reportValidity();}return;}if(e.target.dataset.costVisible){project.costVisibility={...project.costVisibility,[e.target.dataset.costVisible]:e.target.checked};renderSummary();changed();return;}const f=e.target.dataset.chargeField,i=e.target.closest('[data-charge]')?.dataset.charge;if(f==null||i==null)return;if(['rate','fixed','profitRate'].includes(f)&&(cleanNumber(e.target.value)===null||Number(e.target.value)<0||Number(e.target.value)>1e14)){toast('0 이상의 숫자를 입력하세요.');renderSummary();return;}project.charges[i]=editCostCharge(project.charges[i],f,['rate','fixed','profitRate'].includes(f)?cleanNumber(e.target.value):e.target.value);if(f==='name'){const linked=connectNamedCostGroup(project,project.charges[i].key);project=linked.project;if(linked.connected)toast(linked.name+' 하위 내역 합계를 원가계산서에 연결했습니다.');}project.ratesReviewed=false;$('ratesReviewed').checked=false;renderSummary();renderStats();changed();};
+document.body.insertAdjacentHTML('beforeend',`<dialog id="environmentDialog" aria-labelledby="environmentTitle">
+ <div class="dialog-head"><h2 id="environmentTitle">환경보전비 0.5% 적용</h2><button type="button" class="icon-btn" data-close="environmentDialog" aria-label="취소">×</button></div>
+ <div class="environment-info">
+  <p id="environmentDelta" class="environment-delta"></p>
+  <p class="environment-alert">원본 조정액과 도급액 자리맞춤을 풀고 다시 계산합니다.</p>
+ </div>
+ <div class="dialog-actions"><button type="button" class="button" data-close="environmentDialog">취소</button><button type="button" class="button primary" id="environmentConfirm">적용하기</button></div>
+</dialog>`);
+function changeEnvironment(enabled){
+ try{
+  const next=setEnvironmentCost(project,enabled);
+  const adjusted=project.charges.some(c=>c.estWatch||c.key==='profit'&&(c.adjustment||c.link?.type==='target'));
+  if(!enabled||!adjusted){
+   commitCost(next);
+   if(adjusted)toast('환경보전비를 0원으로 변경하고 도급액을 다시 계산했습니다. 필요하면 자리맞춤을 다시 적용하세요.');
+   return;
+  }
+  const contract=p=>money(totals(p.lines,p.charges).contract);
+  $('environmentDelta').textContent='도급액 '+contract(project)+'원 → '+contract(next)+'원';
+  $('environmentDialog').showModal();
+ }catch(error){toast(error.message);renderSummary();}
+}
+$('environmentConfirm').onclick=()=>{
+ try{commitCost(setEnvironmentCost(project,true));$('environmentDialog').close();}
+ catch(error){toast(error.message);}
+};
+$('chargeTable').oninput=e=>{const f=e.target.dataset.chargeField,i=e.target.closest('[data-charge]')?.dataset.charge;if(!['rate','fixed','profitRate','name'].includes(f)||i==null)return;if(project.charges[i].key==='environment'&&['rate','fixed'].includes(f))return;const value=f==='name'?e.target.value:cleanNumber(e.target.value);if(value===null||typeof value==='number'&&(value<0||value>1e14)){e.target.setCustomValidity('0 이상의 숫자를 입력하세요.');return;}e.target.setCustomValidity('');project.charges[i]=editCostCharge(project.charges[i],f,value);project.ratesReviewed=false;$('ratesReviewed').checked=false;renderStats();for(const r of costSheet(project).rows){const row=[...$('chargeTable').querySelectorAll('[data-cost-row]')].find(el=>el.dataset.costRow===r.id);if(!row)continue;row.querySelector('.number').textContent=money(r.amount);const basis=row.querySelector('.cost-basis span');if(basis&&r.charge){basis.textContent=r.charge.link||r.charge.ruleSet?r.basis:r.charge.base==='fixed'?'정액':money(r.charge.baseValue)+' × '+r.charge.rate+'%';basis.title=r.basis;}}changed();};
+$('chargeTable').onchange=e=>{
+ if(e.target.hasAttribute('data-environment-apply')){
+  const enabled=e.target.checked;e.target.checked=!enabled;changeEnvironment(enabled);return;
+ }
+ const index=e.target.closest('[data-charge]')?.dataset.charge,field=e.target.dataset.chargeField;
+ if(project.charges[index]?.key==='environment'&&['rate','fixed','formula'].includes(field)){
+  if(field!=='formula'&&(e.target.value.trim()===''||cleanNumber(e.target.value)===null)){toast('환경보전비 금액 또는 요율을 확인하세요.');renderSummary();return;}
+  if(field!=='formula'&&cleanNumber(e.target.value)===0){renderSummary();changeEnvironment(false);return;}
+  if(field==='rate'&&Number(e.target.value)<0.5){toast('상하수도 환경보전비 요율은 0.5% 이상으로 입력하세요.');renderSummary();return;}
+  try{
+   const next=releaseContractRounding(project);
+   next.charges[index]=editCostCharge(next.charges[index],field,field==='formula'?e.target.value:cleanNumber(e.target.value));
+   commitCost(next);
+  }catch(error){toast(error.message);renderSummary();}
+  return;
+ }
+ if(e.target.dataset.chargeField==='formula'){const i=Number(e.target.closest('[data-charge]').dataset.charge);try{const next=structuredClone(project);next.charges[i]=editCostCharge(next.charges[i],'formula',e.target.value);project=validateProject(next);renderSummary();renderStats();changed();}catch(error){toast(error.message);e.target.setCustomValidity(error.message);e.target.reportValidity();}return;}if(e.target.dataset.costVisible){project.costVisibility={...project.costVisibility,[e.target.dataset.costVisible]:e.target.checked};renderSummary();changed();return;}const f=e.target.dataset.chargeField,i=e.target.closest('[data-charge]')?.dataset.charge;if(f==null||i==null)return;if(['rate','fixed','profitRate'].includes(f)&&(cleanNumber(e.target.value)===null||Number(e.target.value)<0||Number(e.target.value)>1e14)){toast('0 이상의 숫자를 입력하세요.');renderSummary();return;}project.charges[i]=editCostCharge(project.charges[i],f,['rate','fixed','profitRate'].includes(f)?cleanNumber(e.target.value):e.target.value);if(f==='name'){const linked=connectNamedCostGroup(project,project.charges[i].key);project=linked.project;if(linked.connected)toast(linked.name+' 하위 내역 합계를 원가계산서에 연결했습니다.');}project.ratesReviewed=false;$('ratesReviewed').checked=false;renderSummary();renderStats();changed();};
 function commitCost(next){project=validateProject(next);renderSummary();renderStats();changed();}
-function selectCost(key){selectedCostKey=key;for(const row of $('chargeTable').querySelectorAll('[data-cost-row]'))row.classList.toggle('cost-selected',row.dataset.costRow==='charge:'+key);$('deleteCostRow').disabled=!project.charges.some(c=>c.key===key);}
+function selectCost(key){selectedCostKey=key;for(const row of $('chargeTable').querySelectorAll('[data-cost-row]'))row.classList.toggle('cost-selected',row.dataset.costRow==='charge:'+key);$('deleteCostRow').disabled=key==='environment'||!project.charges.some(c=>c.key===key);}
 $('chargeTable').addEventListener('focusin',e=>{const i=e.target.closest('[data-charge]')?.dataset.charge;selectCost(i==null?null:project.charges[Number(i)]?.key);});
 $('chargeTable').onclick=e=>{const row=e.target.closest('[data-cost-row]');if(row){const i=row.dataset.charge;selectCost(i==null?null:project.charges[Number(i)]?.key);}const b=e.target.closest('[data-charge-delete]');if(b){commitCost(deleteCostCharge(project,project.charges[Number(b.dataset.chargeDelete)].key));selectCost(null);}};
 function addCostRow(insert){const r=insertCostCharge(project,insert?selectedCostKey:null);commitCost(r.project);selectCost(r.key);const row=[...$('chargeTable').querySelectorAll('[data-cost-row]')].find(el=>el.dataset.costRow==='charge:'+r.key);row?.scrollIntoView({block:'nearest'});row?.querySelector('input')?.focus();}
 $('addCharge').onclick=()=>addCostRow(false);$('insertCostRow').onclick=()=>addCostRow(true);
 $('deleteCostRow').onclick=()=>{try{commitCost(deleteCostCharge(project,selectedCostKey));selectCost(null);}catch(e){toast(e.message);}};
-document.body.insertAdjacentHTML('beforeend','<dialog id="resetCostDialog"><div class="dialog-head"><h2>원가계산서 초기화</h2><button class="icon-btn" data-close="resetCostDialog" aria-label="초기화 취소">×</button></div><div style="padding:16px 22px"><p>기본 비목과 지정 요율로 돌아갑니다. 추가 비목과 자동 연동 설정은 제거합니다.</p><p>간접노무비 19.1% · 산재 3.56% · 고용 1.01%<br>석면 0.006% · 임금채권 0.09% · 기타경비 5.5%<br>일반관리비 8% · 이윤 15% · 부가세 10%</p><p>내역의 단가·수량은 유지합니다. 초기화 후 되살리기로 복구할 수 있습니다.</p></div><div class="dialog-actions"><button class="button" data-close="resetCostDialog">취소</button><button class="button primary" id="confirmResetCost">기본 요율로 초기화</button></div></dialog>');
+document.body.insertAdjacentHTML('beforeend','<dialog id="resetCostDialog"><div class="dialog-head"><h2>원가계산서 초기화</h2><button class="icon-btn" data-close="resetCostDialog" aria-label="초기화 취소">×</button></div><div style="padding:16px 22px"><p><strong>현재 요율로 재계산</strong>을 선택하면 도급액 자리맞춤과 목표액 연동을 풀고 이 공사의 요율·비목을 유지합니다. EST에서 가져온 조정 이윤은 원본 기본율을 적용합니다.</p><p><strong>기본 요율로 초기화</strong>를 선택하면 아래 기본 비목과 요율로 돌아갑니다. 추가 비목과 자동 연동 설정은 제거합니다. 환경보전비는 적용 여부를 유지하며 적용 시 0.5%로 초기화합니다.</p><p>간접노무비 19.1% · 산재 3.56% · 고용 1.01%<br>석면 0.006% · 임금채권 0.09% · 기타경비 5.5%<br>일반관리비 8% · 이윤 15% · 부가세 10%</p><p>내역의 단가·수량은 유지합니다. 초기화 후 되살리기로 복구할 수 있습니다.</p></div><div class="dialog-actions"><button class="button" data-close="resetCostDialog">취소</button><button class="button" id="confirmResetCost">기본 요율로 초기화</button><button class="button primary" id="releaseContractRounding">현재 요율로 재계산</button></div></dialog>');
 $('resetCostSheet').onclick=()=>$('resetCostDialog').showModal();
+$('releaseContractRounding').onclick=()=>{try{commitCost(releaseContractRounding(project));selectCost(null);$('resetCostDialog').close();toast('현재 공사 요율로 재계산했습니다. 필요하면 도급액 자리맞춤을 다시 적용하세요.');}catch(e){toast(e.message);}};
 $('confirmResetCost').onclick=()=>{commitCost(resetCostSheet(project));selectCost(null);$('resetCostDialog').close();};
 $('reverseCostSheet').onclick=()=>workTools.openCost('costReverseTab').catch(e=>toast(e.message));
-$('chargeHints').onclick=e=>{const b=e.target.closest('[data-charge-hints]');if(!b)return;const lib=libraries.find(l=>l.id===b.dataset.chargeHints);const text=lib.chargeHints.map(h=>h.name+': '+h.rate+'%').join('\n');if(!confirm(`다음은 원본 파일에 저장된 요율입니다. 현재 공사의 적용 가능 여부는 별도 확인이 필요합니다.\n\n${text}\n\n일치하는 항목에 적용할까요?`))return;for(const c of project.charges){const h=lib.chargeHints.find(h=>norm(h.name)===norm(c.name));if(h)c.rate=h.rate;}project.ratesReviewed=false;$('ratesReviewed').checked=false;renderSummary();renderStats();changed();};
+$('chargeHints').onclick=e=>{const b=e.target.closest('[data-charge-hints]');if(!b)return;const lib=libraries.find(l=>l.id===b.dataset.chargeHints);const text=lib.chargeHints.map(h=>h.name+': '+h.rate+'%').join('\n');if(!confirm(`다음은 원본 파일에 저장된 요율입니다. 현재 공사의 적용 가능 여부는 별도 확인이 필요합니다.\n\n${text}\n\n일치하는 항목에 적용할까요?`))return;for(const c of project.charges){const h=lib.chargeHints.find(h=>norm(h.name)===norm(c.name));if(h&&c.key!=='environment')c.rate=h.rate;}project.ratesReviewed=false;$('ratesReviewed').checked=false;renderSummary();renderStats();changed();};
 $('ratesReviewed').onchange=e=>{project.ratesReviewed=e.target.checked;renderStats();changed();};
 $('saveProject').onclick=()=>saveProject();$('openProject').onclick=chooseProject;$('projectInput').onchange=e=>e.target.files[0]&&openProject(e.target.files[0]);$('exportBtn').onclick=exportFile;$('summaryExport').onclick=exportFile;$('printBtn').onclick=()=>window.print();
 $('newProject').onclick=()=>{if(project.lines.length&&!confirm('새 내역서를 만들까요? 현재 작업은 파일로 먼저 저장하세요.'))return;const mappings=project.mappings;project=newState();project.mappings=mappings;group='';render();switchView('estimate');changed();};
@@ -446,7 +514,7 @@ function refreshHistory(){for(const [id,enabled] of [['undoProject',projectHisto
 function travelHistory(redo=false){document.activeElement?.blur();titleEdits.flush();const next=redo?projectHistory.redo():projectHistory.undo();if(!next)return;project=validateProject(next);render();changed(false);toast(redo?'다시 실행했습니다.':'직전 편집을 되살렸습니다.');}
 for(const [id,label,redo] of [['undoProject','되살리기',false],['redoProject','다시 실행',true]]){const b=document.createElement('button');b.id=id;b.className='button';b.textContent=label;b.onclick=()=>travelHistory(redo);$('estToolsDialog').querySelector('.tool-menu').append(b);}
 document.addEventListener('keydown',e=>{if(!e.ctrlKey||e.altKey)return;const key=e.key.toLowerCase();if(!['z','y'].includes(key))return;const editing=e.target.closest('input,textarea,[contenteditable=true]');if(editing&&!editing.closest('#estimateTable,#chargeTable'))return;if(document.querySelector('dialog:modal'))return;e.preventDefault();travelHistory(key==='y'||e.shiftKey);});
-const quantityImporter=setupQuantityImport({getProject:()=>project,busy,idle,toast,commit:next=>{project=validateProject(next);group='';selectedLineId=null;propose(false);switchView('estimate');render();changed();}});
+const quantityImporter=setupQuantityImport({getProject:()=>project,getLibraries:()=>libraries,replaceProject:next=>{project=validateProject(next);render();changed();},busy,idle,toast,commit:next=>{project=validateProject(next);group='';selectedLineId=null;propose(false);switchView('estimate');render();changed();}});
 function addBoundaryRow(id,direction){
  activateEntry(id);
  const result=insertBoundaryLine(project.lines,id,direction);if(!result)return null;
@@ -458,7 +526,32 @@ rowSelection=setupRowSelection({insertBoundary:addBoundaryRow,onChange:(id,ids)=
 setupGridKeyboard({insertBoundary:addBoundaryRow,selectRow:(id,options={})=>{rowSelection.select(id,options);if(!options.shift&&!options.ctrl)showRowMatch(id);}});
 rowSelection.refresh([...$('estimateTable').querySelectorAll('tbody tr[data-id]')].map(r=>r.dataset.id),selectedLineId);
 const saveAsButton=document.createElement('button');saveAsButton.id='saveProjectAs';saveAsButton.hidden=true;saveAsButton.onclick=()=>saveProject(true);document.body.append(saveAsButton);
+import {setupDesignCheck} from './design-check-ui.js';
 setupDesktopToolbar();refreshHistory();
+setupDesignCheck({
+ getProject:()=>project,getLibraries:()=>libraries,openAuto:()=>autoLink.open(),
+ goToLine(id){
+  const parents=[];
+  for(const l of project.lines){
+   if(l.level)while(parents.length&&parents.at(-1).level<=l.level)parents.pop();
+   if(l.id===id)break;
+   if(l.level)parents.push(l);
+  }
+  for(const l of parents)l.collapsed=false;
+  group='';$('statusFilter').value='';selectedLineId=id;
+  switchView('estimate');renderLines();rowSelection.select(id);
+  requestAnimationFrame(()=>$('estimateTable').querySelector('tr[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'center'}));
+ },
+ goToCost(key){
+  switchView('summary');
+  requestAnimationFrame(()=>{
+   const find=k=>$('chargeTable').querySelector('[data-cost-row="'+CSS.escape(k)+'"]');
+   if(!find(key)&&find('charge:'+key))key='charge:'+key;
+   const row=find(key);
+   if(row){selectCost(key);row.scrollIntoView({block:'center'});}
+  });
+ }
+});
 setupEstLayout({getTitle:()=>project.title,refresh:()=>renderLines(),setTitle:editProjectTitle,save:()=>saveProject()});
 workspaceWindows=setupWorkspaceWindows();
 evidenceWorkspace=setupEvidenceWorkspace({getProject:()=>project,getLibraries:()=>libraries,getSelected:()=>selectedLineId,closeWindows:()=>workspaceWindows.closeAll(),goToLine:id=>{group='';selectedLineId=id;switchView('estimate');renderLines();document.querySelector(`[data-id="${id}"]`)?.scrollIntoView({block:'center'});},edit:(node,line)=>{selectedLineId=line.id;if(node.verified&&node.calc&&!line.rate.evidenceBid)assemblyEditor.open({...line.rate,components:node.parts,calculation:node.calculation},null,{lineId:line.id,identity:rateIdentity(line.rate)});else showDetail(line.rate,line.id);}});

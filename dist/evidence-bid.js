@@ -12,6 +12,7 @@ export function applyEvidenceBid(project,libraries,ids,percent,fixedKeys=[]){
  const evidence=collectEvidence(project,libraries),restoredEvidence=[];
  for(const line of next.lines){
   if(!selected.has(line.id)||line.level||line.exclude)continue;
+  if(line.burdenDiameter){skipped.push({name:line.name,reason:'원인자부담금은 낙찰 제외'});continue;}
   if(line.generatedSupplyFee){skipped.push({name:line.name,reason:'신규급수 수수료는 낙찰 제외 · 종류별 1건 유지'});continue;}
   const original=line.rate?.evidenceBid?.original||line.rate;
   if(line.bucket==='government'||original?.government){skipped.push({name:line.name,reason:'관급자재 제외'});continue;}

@@ -85,6 +85,23 @@ function evaluate(input,variables){
  return value;
 }
 
+function truncateRatio(value,scale){
+ const n=value.n/value.d;
+ if(n>MAX_SAFE||n<-MAX_SAFE)throw Error('금액이 안전한 계산 범위를 벗어났습니다.');
+ return Number(n)/scale;
+}
+// All component amounts have already been truncated to at most six decimals.
+export function sumAmounts(values){
+ let sum=0n;
+ for(const value of values){
+  const v=decimal(value),scaled=v.n*1000000n;
+  if(scaled%v.d)throw Error('구성 금액의 소수 자릿수를 확인하세요.');
+  sum+=scaled/v.d;
+ }
+ const number=Number(String(sum)+'e-6'),back=decimal(number);
+ if(back.n*1000000n!==sum*back.d)throw Error('구성 금액의 정밀도 범위를 벗어났습니다.');
+ return number;
+}
 export function createExactFormulaContext(variableText=''){
  const variables=Object.create(null),cache=new Map();
  for(const raw of String(variableText).split(/\r?\n/)){
@@ -95,6 +112,14 @@ export function createExactFormulaContext(variableText=''){
  const resolve=expression=>{const key=String(expression);if(!cache.has(key))cache.set(key,evaluate(key,variables));return cache.get(key);};
  return {
   evaluate(expression){return numeric(resolve(expression));},
+  truncateBasis(expression,amount,digits){
+   const scale=10**digits;
+   const value=divide(multiply(multiply(decimal(amount),resolve(expression)),decimal(scale)),decimal(100));
+   return truncateRatio(value,scale);
+  },
+  truncateOutput(amount,expression){
+   return truncateRatio(divide(decimal(amount),resolve(expression)),1);
+  },
   truncateProduct(expression,unitPrice,digits=0){
    if(!Number.isInteger(digits)||digits<0||digits>6)throw Error('구성 금액 소수 자릿수는 0~6입니다.');
    const value=multiply(multiply(resolve(expression),decimal(unitPrice)),decimal(10**digits)),integer=value.n/value.d;

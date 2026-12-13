@@ -1,3 +1,4 @@
+import {meterWork} from './meter-audit.js';
 import {resolveCostScopes} from './cost-scopes.js';
 // User-confirmed local operating rule. This is not a statement that the
 // ordinance itself defines a maximum-diameter or per-application rule.
@@ -44,7 +45,7 @@ function simpleDiameter(spec){
  const value=Number(matches[0][1]??matches[0][2]);return validDiameter(value)?value:null;
 }
 
-function diameterCandidates(project){
+export function diameterCandidates(project){
  const candidates=[],unresolved=[];
  // Resolve L1/L2 inherited scopes exactly as the cost calculation does. A meter
  // installation in direct costs must not become a government-material meter.
@@ -54,6 +55,11 @@ function diameterCandidates(project){
   if(!quantityUnknown&&!(Number(line.qty)>0))continue;
   const name=compact(line.name);
   if(!/(?:수도미터|수도계량기|계량기)/.test(name)||/보호|뚜껑|함|검사|시험|소켓|니플|유니온|해체|폐기|밸브|접합|패킹|부속|부품|철물|받침|커버/.test(name))continue;
+  // Imported installation work cannot establish the meter diameter for billing.
+  if(meterWork(line)&&(line.sourceFile||line.estSource||line.rate?.category==='일위대가'||!['개','조'].includes(compact(line.unit)))){
+   unresolved.push({id:line.id,name:line.name,spec:line.spec,reason:'설치 작업은 계량기 자재가 아닙니다.'});
+   continue;
+  }
   const diameter=simpleDiameter(line.spec);
   const candidate={id:line.id,name:line.name,spec:line.spec,kind:'meter',source:line.sourceFile||line.source||''};
   if(quantityUnknown){unresolved.push({...candidate,reason:'계량기 수량 미계산'});continue;}
@@ -79,6 +85,8 @@ export function previewSupplyFees(project,options={}){
  if(!validDiameter(diameter))warnings.push('수수료를 적용할 관급 계량기 구경을 확인하세요. 급수관 구경으로 대신 계산하지 않습니다.');
  else try{rows=supplyFeeSchedule(diameter);}catch(error){warnings.push(error.message);}
  if(legacyBasis)warnings.push('기존 수수료는 급수관 기준으로 저장된 설정입니다. 관급 계량기 구경을 확인하여 다시 적용하세요. 적용 전까지 기존 금액은 유지됩니다.');
+ const conflict=options.meterConflict&&!explicit;
+ if(conflict)warnings.push('수량 시트와 관로도의 계량기 규격·수량이 다릅니다. 적용 구경을 직접 확인하세요.');
  const uncertainMaximum=unresolved.length>0&&!explicit&&!saved;
  if(uncertainMaximum)warnings.push('구경 또는 수량을 확인하지 못한 관급 계량기가 있어 최대 구경을 자동 확정하지 않습니다: '+unresolved.map(row=>`${row.name} (${row.spec||'규격 없음'}${row.reason?' · '+row.reason:''})`).join(', '));
  const sections=(project.lines||[]).filter(row=>row.level>=2&&!row.separateTail),sameApplication=sections.length<=1||explicit||saved;
@@ -88,7 +96,7 @@ export function previewSupplyFees(project,options={}){
  if(scoped)warnings.push('EST 원본 합산 범위가 지정되어 있습니다. 원본 수수료와 합산 범위를 확인한 뒤 수정하세요.');
  const emergency=project.workType==='emergency'||/긴급\s*보수/.test(project.title||'');
  if(emergency)warnings.push('신규급수 수수료는 긴급보수 공사에 자동 적용하지 않습니다.');
- const diameterConfirmed=!!rows.length&&!uncertainMaximum&&!!sameApplication;
+ const diameterConfirmed=!!rows.length&&!conflict&&!uncertainMaximum&&!!sameApplication;
  const canApply=diameterConfirmed&&!scoped&&!emergency&&!chargeConflicts.length&&(!conflicts.length||options.replaceExisting===true);
  return {diameter,suggestedDiameter,diameterSource,diameterConfirmed,diameterBasis:supplyFeeDiameterBasis,legacyBasis,basis,candidates,unresolved,rows,total:rows.reduce((sum,row)=>sum+row.amount,0),existing,conflicts,warnings,canApply,blocked:!canApply,scope:supplyFeeScope,policyVersion:supplyFeePolicyVersion};
 }

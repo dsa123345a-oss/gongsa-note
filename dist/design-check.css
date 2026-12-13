@@ -1,0 +1,24 @@
+#designCheckBtn.est-tool{background:#e3f4e9;color:#124d37;border:1px solid #75ad93;font-weight:700}
+#designCheckBtn.est-tool:hover{background:#c4ead6}
+#designCheck{padding:0;width:min(805px,94vw);max-height:90vh;border:1px solid #7189a2;border-radius:6px;color:#1d3550;background:white;box-shadow:0 10px 46px #10243d3d}
+#designCheck[open]{display:flex;flex-direction:column}
+#designCheck::backdrop{background:#102b4645}
+#designCheck header,#designCheck footer{display:flex;align-items:center;gap:8px;background:#e6eff8;padding:9px 16px;flex:none}
+#designCheck h2{margin:0;font-size:16px;flex:1}
+#designCheck main{display:block;box-sizing:border-box;width:100%;overflow:auto;padding:14px 18px;min-height:100px;line-height:1.55;font-size:13px}
+#designCheck footer{justify-content:flex-end;border-top:1px solid #cddced}
+#designCheck button{color:#173b60;background:white;padding:5px 10px;font:inherit;border:1px solid #9eb4cc;border-radius:4px;cursor:pointer;white-space:nowrap}
+#designCheck button:hover{background:#e5f2fb}
+#designCheck [data-link]{background:#176b52;color:white;margin-right:auto}
+#designCheck .dc-summary{font-weight:700;font-size:15px}
+#designCheck .dc-note{color:#556a80}
+#designCheck .dc-good{color:#10623f}
+#designCheck table{width:100%;border-collapse:collapse;table-layout:auto}
+#designCheck td,#designCheck th{padding:4px 9px;border:1px solid #d4dfeb;text-align:right;position:static;background:white}
+#designCheck th{background:#e6eff8}
+#designCheck td:first-child,#designCheck th:first-child{text-align:left}
+#designCheck details{margin-top:9px}
+#designCheck summary{background:#edf3f9;padding:6px 10px;font-weight:bold;cursor:pointer}
+#designCheck .error summary,#designCheck .dc-diff{background:#fff0eb;color:#9f2c19}
+#designCheck .review summary{background:#fff6da;color:#76510a}
+#designCheck .dc-row{display:flex;gap:10px;justify-content:space-between;align-items:center;padding:8px;border-bottom:1px solid #dce5ec;overflow-wrap:anywhere}

@@ -3,7 +3,12 @@ import {norm,unitNorm} from './calc.js';
 export const nameNorm=memoizeText(value=>norm(value).replace(/소프트(?:실)?(?:제수|지수)(?:밸브|변)/g,'소프트제수밸브').replace(/계량기보호함/g,'계량기보호통')
  .replace(/보도(?:용)?블[럭록]/g,'보도블록').replace(/xl정티/g,'xl삼방티').replace(/관로모래부설/g,'모래부설')
  .replace(/pe(?:관)?접합(?:및)?부설/g,'pe관접합및부설').replace(/이탈방지압륜kp부속/g,'이탈방지압륜')
- .replace(/^앵글밸브(?:10kg\/cm2)?자재포함$/,'앵글밸브교체').replace(/아스팔트(?=소운반)/g,'아스콘'));
+ .replace(/^앵글밸브(?:10kg\/cm2)?자재포함$/,'앵글밸브교체').replace(/아스팔트(?=소운반)/g,'아스콘')
+ .replace(/^sts(?:관)?(?:접합및부설|부설및접합)$/,'sts관접합및부설').replace(/^pe관부설및접합$/,'pe관접합및부설')
+ .replace(/^계량기철거철거및설치$/,'계량기철거및설치').replace(/^pe플랜지소켓$/,'pe소켓플랜지').replace(/^새들붙이분수전pe관용$/,'새들붙이분수전pe용')
+ .replace(/^위험표지판/,'위험표시판').replace(/^소형(?:갑압변|감압밸브)설치$/,'소형감압변설치')
+ .replace(/^frp보호통$/,'frp제수밸브보호통').replace(/^sts엘보$/,'sts엘보나사식')
+ .replace(/^교통안전시설철거및설치$/,'교통안전시설설치및철거'));
 // Locality suffixes are labels, not different haul destinations. Keep this
 // separate from arbitrary Korean words such as 표면 or 단면.
 const localAliases={금강송면:'금강송',후포면:'후포',온정면:'온정',평해읍:'평해',울진읍:'울진',죽변면:'죽변',기성면:'기성',근남면:'근남',매화면:'매화',북면:'북면'};
@@ -11,9 +16,25 @@ const fullLocalNames=Object.keys(localAliases).join('|'),shortLocalNames=[...new
 const localityPattern=new RegExp(fullLocalNames,'g');
 export const locationTextNorm=memoizeText(value=>value.normalize('NFKC').replace(localityPattern,v=>localAliases[v]));
 // Normalize notation, not the stored specification or the material identity.
-export const specNorm=memoizeText(value=>locationTextNorm(value).toLowerCase().replace(/\s+/g,'').replace(/[×*]/g,'x').replace(/ton/g,'톤').replace(/(dn|d|[φø∅])=/g,'$1')
+export const specNorm=memoizeText(value=>locationTextNorm(value).toLowerCase().replace(/\s+/g,'').replace(/[×*✕]/g,'x').replace(/ton/g,'톤').replace(/[↔⇔→⇒]|<[-=]>|[-=]>/g,'↔').replace(/(dn|d|[φø∅])=/g,'$1')
  .replace(/(^|[=(/,x·;\-])(?:dn|d|s(?=\d+(?:\.\d+)?su)|[φø∅])?(\d+(?:\.\d+)?)(?:su|a|mm)?(?=$|[)/,x·;\-])/g,(_,prefix,size)=>prefix+'d'+Number(size)));
-export const pipeWork=row=>/관|파이프|밸브|제수변|수도미터|계량기|소켓|엘보|티이|티관|삼방티|레듀샤|레듀서|니플|플랜지|압륜/.test(nameNorm(row.name));
+// This default applies only to these four loads. Never infer a truck when
+// the input names a carrier, a capacity or any other transport condition.
+export function haulDefault(line){
+ return /^(?:레미콘|아스콘|모래|보조기층)소운반$/.test(nameNorm(line.name))&&!norm(line.spec)&&!line.specError;
+}
+// Old worksheets sometimes put excavator capacity in the name cell.
+export function matchInput(line){
+ if(haulDefault(line))return {...line,spec:'덤프2.5톤'};
+ const truck=String(line.name||'').normalize('NFKC').match(/^(.+소운반)\s*\(?\s*((?:덤프(?:트럭)?\s*)?\d+(?:\.\d+)?\s*(?:t(?:on)?|톤))\s*\)?$/i);
+ if(truck&&!norm(line.spec))return {...line,name:truck[1],spec:truck[2]};
+ const m=String(line.name||'').normalize('NFKC').replace(/\s+/g,'').match(/^(터파기|되메우기(?:및다짐)?)\(?(\d+(?:\.\d+)?)m3\)?$/i);
+ if(!m)return line;
+ const spec=String(line.spec||'');
+ const manual=/^인력(?:\(?100%\)?)?$/.test(spec.replace(/\s+/g,''));
+ return {...line,name:m[1],spec:manual||/\d+(?:\.\d+)?\s*m3/i.test(spec.normalize('NFKC'))?spec:'백호('+m[2]+'㎥) '+spec};
+}
+export const pipeWork=row=>/관|파이프|밸브|제수변|수도미터|계량기|소켓|엘보|티이|티관|삼방티|이경티|정티|플러그|부싱|레듀샤|레듀서|니플|플랜지|압륜|새들|분수전|나사식접합|부단수천공/.test(nameNorm(row.name));
 export function equivalentPipeDiameter(a,b){
  const x=specNorm(a),y=specNorm(b),alias=s=>s.replace(/d(?:13|15|16)(?=$|[)/,x·;\-])/g,'d15');
  return x!==y&&/d(?:13|15|16)(?=$|[)/,x·;\-])/.test(x)&&alias(x)===alias(y);
@@ -30,7 +51,9 @@ export function compareSpecs(a,b,{diameterAliases=false}={}){
  // Reducers in the added DB may cover a range, e.g. 40×(16~32).
  // Match each port in order; a range is not a third port or a reversible pair.
  const ports=s=>{
-  const t=String(s??'').normalize('NFKC').toLowerCase().replace(/\s+/g,'').replace(/[×*]/g,'x').replace(/su|mm|a/g,'').replace(/(?:dn|d|s|[φø∅])=?/g,'');
+  const t=String(s??'').normalize('NFKC').toLowerCase().replace(/\s+/g,'').replace(/[×*✕]/g,'x')
+    .replace(/(?:dn|d|s|[φø∅])=?(?=\d)/g,'').replace(/(\d)(?:su|mm|a)(?=$|[)x~〜-])/g,'$1');
+  if(/^\(?\d+(?:[~〜]\d+)?\)?$/.test(t))return [t.match(/\d+/g).map(Number)];
   if(!/^\d+(?:\.\d+)?(?:x\(?\d+(?:\.\d+)?(?:[~～〜-]\d+(?:\.\d+)?)?\)?)+$/.test(t))return null;
   return t.split('x').map(p=>(p.match(/\d+(?:\.\d+)?/g)||[]).map(Number));
  };
@@ -38,12 +61,12 @@ export function compareSpecs(a,b,{diameterAliases=false}={}){
  const rangeMatch=!!ranged&&ap.every((p,i)=>{const q=bp[i],alias=n=>[13,15,16].includes(n)?16:n;
   if(p.length===1&&q.length===1)return alias(p[0])===alias(q[0]);
   if(p.length===1)return alias(p[0])>=alias(q[0])&&alias(p[0])<=alias(q[1]);
-  if(q.length===1)return alias(q[0])>=alias(p[0])&&alias(q[0])<=alias(p[1]);
+  if(q.length===1)return false; // An unspecified source interval cannot choose one particular size.
   return p[0]===q[0]&&p[1]===q[1];});
  if(rangeMatch)return {text:1,numeric:1,mismatch:false,rangeMatch:true,equivalentDiameter:false,missingNumbers:false,score:63};
  const ordered=s=>(String(s??'').normalize('NFKC').replace(/m\^?[23]/gi,' ').match(/\d+(?:\.\d+)?/g)||[]).map(Number);
  // Reducers and tee ports are ordered dimensions, unlike an unordered list of numbers.
- const dimensions=[a,b].every(s=>/\d[^\d]*x(?:d)?\d/i.test(specNorm(s)));
+ const dimensions=diameterAliases||[a,b].every(s=>/\d[^\d]*x(?:d)?\d/i.test(specNorm(s)));
  const x=dimensions?ordered(a):specNumbers(a),y=dimensions?ordered(b):specNumbers(b),equivalent=diameterAliases&&equivalentPipeDiameter(a,b),text=equivalent?1:textSimilarity(specNorm(a),specNorm(b));
  const mismatch=!!(x.length&&y.length&&JSON.stringify(x)!==JSON.stringify(y));
  let numeric=0;
@@ -59,11 +82,13 @@ export function compatibleUnits(line,item){
 }
 function materials(row){
  const s=(String(row.name||'')+' '+String(row.spec||'')).normalize('NFKC').toLowerCase().replace(/([a-z])\s*[.]\s*(?=[a-z])/g,'$1'),found=new Set();
- for(const m of s.matchAll(/(?:^|[^a-z])(cpvc|pvc|sts|sus|pfp|hdpe|ldpe|pe|xl|pb|pp|pm)(?=$|[^a-z])/g))found.add(({sus:'sts',hdpe:'pe',ldpe:'pe'})[m[1]]||m[1]);
+ for(const m of s.matchAll(/(?:^|[^a-z])(cpvc|pvc|sts|sus|pfp|hdpe|ldpe|pe|xl|pb|pp|pm|kp|thp|hi[ .-]?vp)(?=$|[^a-z])/g))found.add(/^hi/.test(m[1])?'hivp':({sus:'sts',hdpe:'pe',ldpe:'pe'})[m[1]]||m[1]);
+ if(/(?:^|[^a-z])(?:s\s*t\s*s|s\s*u\s*s)(?:$|[^a-z])/.test(s))found.add('sts');
+ if(/(?:^|[^a-z])p\s+e(?:$|[^a-z])/.test(s))found.add('pe');
  if(/스테인리스|스테인레스|스텐/.test(s))found.add('sts');
  if(/폴리에틸렌/.test(s))found.add('pe');
  if(/염화비닐/.test(s))found.add('pvc');
- if(/주철|덕타일/.test(s))found.add('주철');
+ if(/주철|덕타일/.test(s)&&!found.has('kp'))found.add('주철');
  if(/강관/.test(s)&&!found.has('sts'))found.add('강관');
  if(/아스팔트|아스콘/.test(s))found.add('아스팔트');
  if(/콘크리트/.test(s))found.add('콘크리트');
@@ -74,7 +99,7 @@ export function transportRoute(value){
  const s=String(value||'').normalize('NFKC').replace(/\s+/g,'').replace(/<[-=]>|[-=]>/g,'↔');
  return s.match(/([가-힣]+)[↔⇔→⇒]([가-힣]+)/)?.slice(1).map(locationTextNorm)||null;
 }
-const wasteWork=row=>/폐기물.*(?:처리|운반)/.test(nameNorm(row.name));
+export const wasteWork=row=>/폐기물.*(?:처리|운반)|^폐(?:콘크리트|아스콘|아스팔트)(?:처리비?)?$/.test(nameNorm(row.name));
 export function wasteMatchIssue(line){
  if(!wasteWork(line))return '';
  if(line.specError)return '폐기물 규격 수식 미계산';
@@ -114,20 +139,45 @@ function shortHaul(row){
 }
 export function incompatibleWorkReason(line,item){
  const a=nameNorm(line.name),b=nameNorm(item.name),am=materials(line),bm=materials(item);
+ // These exclusions also apply to learned choices, explicit references and old automatic links.
+ const la=a+' '+nameNorm(line.spec),lb=b+' '+nameNorm(item.spec);
+ const housing=s=>/계량기|수도미터/.test(s)?'meter':/제수(?:밸브|변)/.test(s)?'valve':'';
+ if(/^(?:레미콘|아스콘|혼합골재)$/.test(a)&&/타설|부설|포설|운반/.test(b))return '자재와 시공 구분';
+ if(/보호통/.test(a+b)&&housing(a)&&housing(b)&&housing(a)!==housing(b))return '계량기와 제수밸브 보호통 구분';
+ if(/보호통/.test(a)!==/보호통/.test(b))return '보호통과 본체는 별도 품목';
+ if(/합플랜지/.test(a)!==/합플랜지/.test(b)&&!/접합플랜지/.test(a+b))return '합플랜지와 다른 부속 구분';
+ const tee=s=>/플랜지(?:소켓)?(?:티|t)|(?:티|t)형관/.test(s);
+ if(/플랜지/.test(a)&&/플랜지/.test(b)&&tee(a)!==tee(b))return '플랜지 티와 다른 부속 구분';
+ if(/kp/.test(a)&&/접합|부설/.test(a)&&/이탈방지압륜/.test(la)!==/이탈방지압륜/.test(lb))return 'KP 이탈방지압륜 가산 여부가 다름';
+ if(/고무패킹/.test(a)!==/고무패킹/.test(b))return '패킹과 접합 작업 구분';
+ if(/부단수/.test(a+b)&&/천공/.test(a)!==/천공/.test(b))return '부단수 부설과 천공 분기 구분';
+ const joint=s=>/나사식|나사형|나사접합/.test(s)?'나사':/프레스|압착식/.test(s)?'프레스':/플[랜렌]지|후렌지/.test(s)?'플랜지':/용접식/.test(s)?'용접':/hidr/.test(s)?'hi-dr':'';
+ const j1=joint(la),j2=joint(lb);
+ if(j1&&j2&&j1!==j2||j1&&!j2&&/밸브|제수변|엘보|소켓/.test(a)&&!(j1==='플랜지'&&/제수변부설및접합/.test(b)))return '접합 방식이 다름';
+ if(/타설/.test(a)!==/타설/.test(b))return '타설 작업과 자재 구분';
+ if(/부설|포설/.test(a)&&/운반/.test(b)&&!/운반/.test(a))return '부설과 운반 작업 구분';
+ const degrees=row=>(row.name+' '+(row.spec||'')).normalize('NFKC').match(/(11\.25|22\.5|30|45|60|90)\s*(?:도|°|˚|̊)/)?.[1];
+ if(/엘보|곡관/.test(a+b)&&degrees(line)&&degrees(line)!==degrees(item))return '곡관 각도가 다름';
+ if(/수수료|부담금|할증/.test(a+b)&&a!==b)return '수수료·부담금·할증 종류 확인 필요';
+ if(/^(?:sts|pe|pvc|kp|thp|hivp)/.test(a)&&am.size&&!bm.size&&/접합|부설|소켓|파이프|플랜지|직관/.test(a))return '대상 관종 확인 필요';
  if(wasteWork(line)!==wasteWork(item))return '폐기물 처리·운반과 다른 품목은 별도';
  const angleWork=/^앵글밸브(?:10kg\/cm2)?(?:교체|자재포함)?$/.test(a)&&(!/자재|재료/.test(line.group||'')||/교체|자재포함/.test(a));
  if(angleWork&&!(b==='앵글밸브교체'&&(item.category==='일위대가'||String(item.code||'').startsWith('U'))&&item.labor>0&&item.material>0))return '앵글밸브는 작업비·자재비를 포함한 교체 일위 적용';
  const ah=shortHaul(line),bh=shortHaul(item);
  if(!!ah!==!!bh)return '소운반과 다른 작업은 별도 품목';
  if(ah&&bh){
+  if(ah.method&&!bh.method)return '소운반 방식 미확인';
   if(ah.waste!==bh.waste||ah.subject!==bh.subject||!ah.subject&&ah.name!==bh.name)return '소운반 대상 자재가 다름';
   if(ah.method&&bh.method&&ah.method!==bh.method||ah.carrier&&bh.carrier&&ah.carrier!==bh.carrier)return '소운반 방식이 다름';
  }
  if(am.size&&bm.size&&(am.size!==bm.size||[...am].some(m=>!bm.has(m))))return '재질이 다름';
+ // The joint method and fitting shape are not interchangeable at the same bore.
+ if(/소켓/.test(a)&&/소켓/.test(b)&&/플[랜렌]지/.test(a)!==/플[랜렌]지/.test(b))return '플랜지소켓과 일반 소켓 구분 필요';
  const cover=s=>/뚜껑|덮개|커버/.test(s);
  // Waterworks workflow: the user confirmed that an abbreviated backfill
  // quantity always includes compaction. Do not learn a backfill-only target.
  if(a.startsWith('되메우기')&&!a.includes('다짐')&&b.startsWith('되메우기')&&!b.includes('다짐'))return '되메우기는 다짐 포함 항목으로 적용';
+ if(/소켓/.test(a)&&/소켓/.test(b)&&/이경/.test(a)!==/이경/.test(b))return '이경과 일반 소켓은 별도 품목';
  const flange=s=>/마개플랜지|블라인드플랜지/.test(s)?'마개':/합플랜지/.test(s)?'합':/소켓플랜지/.test(s)?'소켓':/플랜지관/.test(s)?'관':'';
  if(flange(a)&&flange(b)&&flange(a)!==flange(b))return '플랜지의 용도가 다름';
  if(/편락관|레듀샤|레듀서/.test(a)&&/곡관/.test(b)||/곡관/.test(a)&&/편락관|레듀샤|레듀서/.test(b))return '이경관과 곡관은 별도 부속';
@@ -154,6 +204,9 @@ export function incompatibleWorkReason(line,item){
  }
  for(const action of ['깨기','철거','절단'])if(a.includes(action)!==b.includes(action))return '작업 종류가 다름';
  const materialOnly=item.category==='자재'||item.category==='내역단가'&&item.material>0&&!item.labor&&!item.expense&&!/설치|접합|부설|포설|교체/.test(b);
+ if(item.category==='자재'&&a==='고무패킹플랜지접합'&&a===b&&/자재|재료/.test(line.group||''))
+  return /^d[1-9]\d*$/.test(specNorm(line.spec))&&specNorm(line.spec)===specNorm(item.spec)&&compatibleUnits(line,item)?'':'고무패킹 구경·단위 확인 필요';
+ if(materialOnly&&a===b&&/^(?:kp|플랜지)접합부속$/.test(a))return /이탈/.test(la)!==/이탈/.test(lb)?'이탈방지 여부 확인 필요':'';
  if(materialOnly&&(/설치|접합|부설|포설|교체|철거|깨기|절단/.test(a)||/(?:보수|청소)(?:비)?$/.test(a)))return '시공과 자재는 별도 품목';
  const materialRow=/자재|재료/.test(line.group||'')||line.bucket==='government';
  if(materialRow&&!/설치|접합|부설|포설/.test(a)&&/설치|접합|부설|포설|교체/.test(b))return '자재와 시공은 별도 품목';
@@ -167,7 +220,17 @@ export function compatibleWork(line,item){
 // both DB ports have that same nominal diameter.
 export function automaticSpecComparison(line,item){
  const options={diameterAliases:pipeWork(line)&&pipeWork(item)};
+ if(haulDefault(line))return compareSpecs('덤프2.5톤',item.spec,options);
  const from=specNorm(line.spec),to=specNorm(item.spec);
+ if(nameNorm(line.name)==='제수변철개설치'&&nameNorm(item.name)==='제수변철개설치'&&/^d\d+$/.test(from)&&/^d\d+\(\d+단철개\)$/.test(to))return compareSpecs(from,to.split('(')[0]);
+ // The 13/15/16 convention applies to a single STS nominal diameter,
+ // never to pressure, thickness, length, or both ends of a reducer.
+ if(/^sts(?:이형관접합|관접합및부설|소켓)$/.test(nameNorm(line.name))&&nameNorm(line.name)===nameNorm(item.name)
+   &&/^d(?:13|15|16)$/.test(from)&&/^d(?:13|15|16)(?:\/|\()hi-?dr(?:조인트)?\)?$/.test(to)){
+  return compareSpecs(from,to.split(/[/(]/)[0],options);
+ }
+ if(nameNorm(line.name)==='sts보호필름'&&nameNorm(item.name)==='sts보호필름')return compareSpecs(from,to.replace(/(\d)-d/,'$1~d'),{diameterAliases:true});
+ if(/^(?:터파기|되메우기)/.test(nameNorm(line.name))&&/^인력\(?100%\)?$/.test(from)&&/^(?:보통토사\/)?인력$/.test(to))return compareSpecs('인력','인력');
  if(/밸브소켓/.test(nameNorm(line.name))&&/밸브소켓/.test(nameNorm(item.name))&&
     /^d\d+(?:\.\d+)?$/.test(from)&&/^d\d+(?:\.\d+)?xd\d+(?:\.\d+)?$/.test(to)){
   return compareSpecs(from+'x'+from,to,options);
@@ -176,6 +239,9 @@ export function automaticSpecComparison(line,item){
 }
 
 export function automaticSpecIssue(line,item,comparison=automaticSpecComparison(line,item)){
+ if(haulDefault(line)&&(!/덤프/.test(nameNorm(item.spec))||!/^덤프(?:트럭)?2\.5톤$/.test(specNorm(item.spec))))return '소운반 기본 덤프 2.5톤과 다름';
+ if(line.specError)return '규격 수식 미계산 · 직접 확인 필요';
+ if([unitNorm(line.unit),unitNorm(item.unit)].map(u=>u.replace(/당$/,'')).sort().join('/')==='m/본')return '길이와 본수 환산 필요 · 직접 연결 필요';
  if(comparison.mismatch)return '규격 수치 다름 · 직접 연결 필요';
  if(comparison.missingNumbers)return 'DB 규격 수치 없음 · 직접 연결 필요';
  // Quantity sheets sometimes carry a leftover unit from another row. Use
@@ -187,5 +253,6 @@ export function automaticSpecIssue(line,item,comparison=automaticSpecComparison(
 }
 
 export function automaticRateMismatch(line,item){
+ line=matchInput(line);
  return incompatibleWorkReason(line,item)||automaticSpecIssue(line,item);
 }

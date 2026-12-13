@@ -93,6 +93,37 @@ class PackageChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):u.apply_update(plan)
         self.assertEqual(target.read_bytes(),b'MZold');self.assertEqual(launch.call_count,2)
 
+    def test_restore_retries_temporary_windows_lock(self):
+        backup=self.home/'test.previous.exe'
+        target=self.home/'test.exe'
+        backup.write_bytes(b'old')
+        target.write_bytes(b'new')
+        replace=os.replace
+        def transient(src,dst):
+            if transient.locked:
+                transient.locked=False
+                raise PermissionError('locked')
+            return replace(src,dst)
+        transient.locked=True
+        with patch.object(u.os,'replace',side_effect=transient) as rename:
+            u.restore_executable(backup,target,u.sha256(backup),delay=0)
+        self.assertGreaterEqual(rename.call_count,2)
+        self.assertEqual(target.read_bytes(),b'old')
+
+    def test_restore_preserves_backup_on_timeout_and_rejects_changed_backup(self):
+        backup=self.home/'test.previous.exe'
+        target=self.home/'test.exe'
+        backup.write_bytes(b'old')
+        target.write_bytes(b'new')
+        with patch.object(u.os,'replace',side_effect=PermissionError('locked')) as rename:
+            with self.assertRaises(PermissionError):
+                u.restore_executable(backup,target,u.sha256(backup),attempts=2,delay=0)
+            self.assertEqual(rename.call_count,2)
+        with self.assertRaises(ValueError):
+            u.restore_executable(backup,target,u.sha256(target))
+        self.assertEqual(backup.read_bytes(),b'old')
+        self.assertEqual(target.read_bytes(),b'new')
+
     def test_ready_acknowledgment_written_only_after_ui_endpoint(self):
         manager=u.UpdateManager({'version':'0.7.0','repository':''},self.home)
         self.assertFalse((self.folder/'started.json').exists())

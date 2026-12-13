@@ -10,7 +10,7 @@ export function setupEstActions({getProject,getLibraries,getGroup,getSelected,co
  let draft=[],checks=new Set(),refresh=[],undo=null,undoAfter=null,bulkTouched=false,bulkInvalid=false;
  const backup=()=>{undo=structuredClone(getProject());$('undoEstAction').disabled=false;};
  $('undoEstAction').onclick=()=>{if(!undo)return;if(JSON.stringify(getProject())!==undoAfter){undo=null;$('undoEstAction').disabled=true;toast('이후 편집 내용이 있어 직전 적용 취소를 중단했습니다. 낙찰률 창에서 100%로 복원할 수 있습니다.');return;}const p=getProject();Object.keys(p).forEach(k=>delete p[k]);Object.assign(p,undo);undo=null;$('undoEstAction').disabled=true;commit();toast('직전 낙찰·단가 갱신을 되돌렸습니다.');};
- function eligible(l){return !l.level&&!l.generatedSupplyFee&&!l.surcharge&&!l.deduction&&!l.exclude&&!manualCalculation(l)&&!l.rate?.evidenceBid&&l.bucket!=='government'&&!l.rate?.government&&((l.bucket||'direct')==='direct'||$('bidSeparate').checked);}
+ function eligible(l){return !l.level&&!l.generatedSupplyFee&&!l.burdenDiameter&&!l.surcharge&&!l.deduction&&!l.exclude&&!manualCalculation(l)&&!l.rate?.evidenceBid&&l.bucket!=='government'&&!l.rate?.government&&((l.bucket||'direct')==='direct'||$('bidSeparate').checked);}
  function selected(l){return eligible(l)&&($('bidScope').value==='all'||($('bidScope').value==='group'&&l.group===getGroup())||($('bidScope').value==='line'&&l.id===getSelected()));}
  function preview(){
   const p=getProject(),next=p.lines.map(l=>checks.has(l.id)?draft.find(d=>d.id===l.id)||l:l);

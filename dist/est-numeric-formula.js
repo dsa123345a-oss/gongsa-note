@@ -2,7 +2,7 @@
 // words, malformed numbers and unsupported operators remain for the caller to
 // reject; a saved result is never used to infer a missing quantity or factor.
 const number='(?:\\d+(?:\\.\\d*)?|\\.\\d+)';
-const unit='(?:시간당|대당|인당|시간|ton|hr|kg|m\\^?[23]|ea|인|대|분|초|m|l|본|조|개|일|회)';
+const unit='(?:시간당|대당|인당|시간|ton|hr|kg|m\\^?[23]|ea|인|매|대|분|초|m|l|본|조|개|일|회)';
 const unitSuffix=new RegExp('(\\d|\\))\\s*'+unit+'(?:\\s*/\\s*'+unit+')?(?=\\s*(?:[+\\-*/()%]|$))','gi');
 
 export function normalizeEstNumericExpression(value){

@@ -1,7 +1,7 @@
 const compact=s=>String(s||'').replace(/\s/g,'');
 // Restore only additive total formulas whose source rows and amounts reconcile.
 export function estTotalScope(rows,groups){
- const byName=name=>rows.find(r=>compact(r.Name)===name),contract=byName('도급예정액'),grand=byName('총공사비'),gross=byName('총원가'),vat=byName('부가가치세');
+ const byName=name=>rows.find(r=>compact(r.Name)===name),contract=byName('도급예정액')||byName('도급액'),grand=byName('총공사비'),gross=byName('총원가'),vat=byName('부가가치세');
  if(!contract||!grand||!gross||!vat)return null;
  const byCode=new Map();for(const r of rows){const key=String(r.Gubun);if(byCode.has(key)&&/^[A-Z]$/.test(key))return null;byCode.set(key,r);}
  const terms=r=>{const s=String(r.VSusic||'').replace(/[()\s]/g,'');if(!/^[A-Z](?:\+[A-Z])*$/.test(s))return null;const codes=s.split('+');if(new Set(codes).size!==codes.length)return null;const parts=codes.map(c=>byCode.get(c));return parts.every(Boolean)&&parts.reduce((n,p)=>n+(p.Cost||0),0)===r.Cost?parts:null;};

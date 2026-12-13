@@ -102,9 +102,27 @@ function taggedCostFromPrintedFormulas(item,details,sourceItems){
    if(operands.length!==values.length||!operands.every((n,i)=>close(n,values[i])))throw Error('소계의 원문 항목과 앞선 비목 구성이 다릅니다.');
    push({...meta,name:'원문 SUM '+producer+' 소계',kind:'subtotal',scope:'all',basis,target:basis},printedNumber(results[0]),basis);continue;
   }
+  // A separate material can be the basis of installation labor without
+  // being added to the price itself. Verify the stored tagged subtotal.
+  if(producer&&r.SCheck===-5&&/소\s*계/.test(plain)&&/별산|별도/.test(sectionText)){
+   if(results.length!==1||!parts.length||parts.some(p=>p.section!==section||p.calculationMode!=='vertical'||p.sourceComponent!=='material')||
+      !close(r.GC,printedNumber(results[0]))||!close(r.TC,r.GC))throw Error('별산 자재 소계의 범위 또는 금액이 다릅니다.');
+   push({...meta,name:'별산 재료비 소계',kind:'subtotal',scope:'section',basis:'material',target:'material'},r.GC,'material');continue;
+  }
+  if(!r.Code&&!r.LinkIndex&&r.SCheck===-1&&/설치비.*재료비/.test(sectionText.replace(/\s/g,''))&&parts.length===1&&parts[0].referencePriceOnly){
+   const percent=parseEstPercentFactor(text),base=plain.split('=')[0].split(/[×*]/)[0];
+   if(percent==null||results.length!==1||printedNumber(base)!==parts[0].material||!close(r.NC,printedNumber(results[0]))||!close(r.TC,r.NC))throw Error('설치비 기준과 별산 자재 금액을 확인하세요.');
+   push({...meta,name:'별산 재료비 기준 설치비',kind:'percent',basis:'material',target:'labor',percent,scope:'all'},r.NC,'labor');continue;
+  }
   if(r.LinkIndex===61){
    const target=targetOf(r.SCheck),sum=marks(text,'\x0c');
    const prior=parts.filter(p=>p.section===section);
+   if(target==='labor'&&sum.length===1&&results.length===1&&/소\s*계/.test(plain)&&prior.length&&prior.every(p=>!p.kind&&p.sourceComponent==='labor'&&p.calculationMode==='vertical')){
+    const base=calculateAssemblyDetailed(prior,calculation).rows.reduce((v,x)=>v+x.amount.labor,0);
+    const percent=parseEstPercentFactor(text.split(':').at(-1));
+    if(!close(base,printedNumber(sum[0]))||percent==null||!close(r.NC,printedNumber(results[0]))||!close(r.TC,r.NC))throw Error('노무비 소계와 적용 비율을 확인하세요.');
+    push({...meta,name:'노무비 소계 비율 적용',kind:'percent',basis:'labor',target,scope:'section',percent},r.NC,target);continue;
+   }
    if(!target||sum.length!==1||!/소\s*계/.test(plain)||!prior.length||prior.some(p=>p.kind||p.calculationMode!=='vertical'))throw Error('명시 소계의 포함 범위를 확인할 수 없습니다.');
    push({...meta,name:'원문 상하차료 소계',kind:'percent',percent:100,basis:'total',target,scope:'section'},printedNumber(sum[0]),target);continue;
   }
@@ -116,7 +134,8 @@ function taggedCostFromPrintedFormulas(item,details,sourceItems){
     const previous=calculateAssemblyDetailed(parts,calculation).rows.filter(p=>p.sumTag===consumer);
     if(previous.length!==1||refValues.length!==1||!close(previous[0].amount.total,printedNumber(refValues[0])))throw Error('SUM 참조의 표시 금액과 정의가 다릅니다.');
    }
-   push({...meta,name:consumer?'SUM '+consumer+' 비율':'원문 잡비',kind:'percent',percent,basis,target,scope:consumer?'tag':'all',...(consumer?{basisTag:consumer}:{}),calculationMode:!item[target]?'vertical':'auto'},printedNumber(results[0]),target);continue;
+   const subtotal=parts.at(-1),useSubtotal=!consumer&&basis==='labor'&&subtotal?.kind==='percent'&&subtotal.scope==='section'&&subtotal.target==='labor'&&subtotal.section===section&&marks(text,'\x0c').length===1&&close(expected.at(-1).value,printedNumber(marks(text,'\x0c')[0]));
+   push({...meta,name:consumer?'SUM '+consumer+' 비율':'원문 잡비',kind:'percent',percent,basis,target,scope:consumer?'tag':useSubtotal?'nearest':'all',...(consumer?{basisTag:consumer}:{}),calculationMode:!item[target]?'vertical':'auto'},printedNumber(results[0]),target);continue;
   }
   if(r.Code&&prices.length){
    const candidates=sourceItems.filter(i=>i.code===r.Code&&i.table!=='EstMainDat');if(candidates.length!==1)throw Error('원본 자원을 하나로 확인할 수 없습니다.');
@@ -124,16 +143,26 @@ function taggedCostFromPrintedFormulas(item,details,sourceItems){
    const target=targetOf(r.SCheck)||(reference?targetOf(r.OCheck):source.category==='노임'?'labor':source.category==='자재'?'material':null);
    if(!target||prices.length!==1)throw Error('복합 단가식의 적용 비목을 확인할 수 없습니다.');
    const price=printedNumber(prices[0]),token='\x03'+prices[0]+'\x03';let expression,qty,value,priceOnly=false;
-   if(!results.length&&producer&&source.category==='자재'&&/별산|별도/.test(sectionText)&&!text.slice(text.indexOf(token)+token.length).trim()){
-    if(['TC','NC','GC','JC','SC'].some(k=>Number(r[k]||0)!==0))throw Error('단가 참조행에 별도 계상 금액이 있습니다.');
+   if(results.length===2&&r.LinkIndex===6&&target==='labor'&&r.SCheck===-1&&/철거/.test(item.name)){
+    const first=quantityExpression(text,token,price),tail=clean(text.split('\x12'+results[0]+'\x12').at(-1).split('=')[0]);
+    if(!/^\*\d+(?:\.\d+)?$/.test(tail)||!close(r.NC,printedNumber(results[1]))||!close(r.TC,r.NC)||
+       truncateProduct(price,first.qty,10)/10!==printedNumber(results[0])||price*first.qty!==printedNumber(results[0]))throw Error('철거 기준 노무비와 적용계수를 확인하세요.');
+    expression='('+first.expression+')'+tail;qty=evaluateFormula(expression);value=r.NC;
+   }else if(!results.length&&(producer||r.SCheck===-2&&r.LinkIndex===5&&r.TC===price&&r.GC===price)&&source.category==='자재'&&/별산|별도/.test(sectionText)&&!text.slice(text.indexOf(token)+token.length).trim()){
+    if((producer?['TC','NC','GC','JC','SC']:['NC','JC','SC']).some(k=>Number(r[k]||0)!==0))throw Error('단가 참조행에 별도 계상 금액이 있습니다.');
     expression='1';qty=1;value=price;priceOnly=true;
    }else{
     if(results.length!==1)throw Error('원본 산출 결과를 하나로 확인할 수 없습니다.');
     ({expression,qty}=quantityExpression(text,token,price));value=printedNumber(results[0]);
    }
    const digits=[1,0,2,3,4,5,6].find(d=>close(truncateProduct(qty,price,10**d)/10**d,value));if(digits==null)throw Error('원문 수량·단가·금액이 일치하지 않습니다.');
-   const excludedMaterial=source.category==='자재'&&(r.SCheck??0)===0&&!r.TC;
-   push({...meta,name:source.name,spec:source.spec||'',unit:source.unit||'',code:r.Code,sourceComponent:target,qtyExpression:expression,labor:0,material:0,expense:0,other:0,[target]:price,calculationMode:!item[target]||reference||excludedMaterial||priceOnly?'vertical':'auto',...(priceOnly?{referencePriceOnly:true,rowBigo:'원문 기준 단가 참조 · 직접 합산 제외'}:{})},value,target);continue;
+   const next=r.LinkIndex===5&&r.SCheck===-2&&!r.TC?details.slice(details.indexOf(r)+1).find(x=>x.Code||x.LinkIndex||x.TC||x.Level):null;
+   const basisOnly=source.category==='자재'&&r.SCheck===-2&&r.LinkIndex===5&&!r.TC&&
+    next?.LinkIndex===58&&next.OCheck===-2&&next.SCheck===-1&&marks(next.LineData||'','\x0c').length===1&&
+    close(printedNumber(marks(next.LineData,'\x0c')[0]),value);
+   const laborBase=source.category==='노임'&&r.LinkIndex===6&&!r.SCheck&&!r.TC&&details.slice(details.indexOf(r)+1).find(x=>x.Level||(x.LinkIndex&&x.LinkIndex!==6))?.LinkIndex===61;
+   const excludedMaterial=source.category==='자재'&&((r.SCheck??0)===0&&!r.TC||basisOnly);
+   push({...meta,name:source.name,spec:source.spec||'',unit:source.unit||'',code:r.Code,sourceComponent:target,qtyExpression:expression,labor:0,material:0,expense:0,other:0,[target]:price,calculationMode:!item[target]||reference||laborBase||excludedMaterial||priceOnly?'vertical':'auto',...(priceOnly?{referencePriceOnly:true,rowBigo:'원문 기준 단가 참조 · 직접 합산 제외'}:{})},value,target);continue;
   }
   if(!r.Code&&targetOf(r.SCheck)&&results.length===1&&![58,61,62].includes(r.LinkIndex)){
    const target=targetOf(r.SCheck),fragments=plain.split('='),first=clean(fragments[0].split(':').at(-1)),start=first.match(/^\d+(?:\.\d+)?/);

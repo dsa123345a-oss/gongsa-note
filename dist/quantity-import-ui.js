@@ -3,11 +3,41 @@ import {supplementGovernmentQuantities} from './quantity-government.js';
 import {nextSectionNumber,quantitySiteName,quantityTitleConflict,quantityDuplicates,buildQuantityProject,quantitySupplyFeeAvailability} from './quantity-batch.js';
 import {sectionTitle} from './project-labels.js';
 import {previewSupplyFees,applySupplyFees} from './supply-fees.js';
+import {isAssemblyPriceReference} from './resource-pricing.js';
+import {applySupplyBurden,previewSupplyBurden,specialSupply} from './supply-burden.js';
 export function setupQuantityImport(api){
  const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  let entries=[],previewIndex=0,feeDraft=null,feePreview=null,feeChoiceTouched=false,feeDiameterTouched=false;
  $('sheetDialog').innerHTML=`<div class="dialog-head"><div><h2>수량산출서 가져오기</h2><p>파일 순서대로 공구를 만듭니다. 토공·관로도 등 중복 시트 대신 최종 수량 시트를 선택하세요.</p></div><button class="icon-btn" data-close="sheetDialog" aria-label="수량 가져오기 닫기">×</button></div><div class="quantity-batch-controls"><label>가져오기 방식 <select id="quantityMode"><option value="replace">현재 내역 교체</option><option value="append">기존 내역 뒤에 추가</option></select></label><label class="check"><input type="checkbox" id="quantityNumbered">공구별 L2 자동 번호</label><label>시작 공구 <input id="quantityStart" type="number" min="1" max="9999" value="1"></label><label>공사명 <input id="quantityContractTitle" value="상수도긴급보수공사" maxlength="100"></label></div><div class="quantity-batch-list table-wrap" id="quantityFiles"></div><p id="quantityPreviewTitle"></p><p id="quantityGovernmentNote" class="notice" hidden></p><div id="quantityPreview" class="table-wrap preview"></div><div class="dialog-actions"><span id="quantityPreviewCount"></span><button class="button primary" id="confirmQuantity">수량 가져오기</button></div>`;
  $('quantityFiles').insertAdjacentHTML('beforebegin',`<fieldset id="quantitySupplyFees" class="export-options"><label class="check"><input type="checkbox" id="quantitySupplyFeesEnabled">신규급수 수수료 함께 추가</label><span>동일 신청·설계·검사: 설계·자재검사·준공검사 각각 1건</span><div class="actions"><label>적용 계량기 구경 <input id="quantitySupplyFeeDiameter" type="number" min="1" max="2000" step="1" inputmode="numeric" style="width:90px" aria-label="수수료 적용 계량기 구경"> mm</label><button type="button" class="button small" id="quantitySupplyFeeConfirm">이 구경 사용</button><span>관급 계량기 중 가장 큰 구경 · 직접 수정 가능</span></div><p id="quantitySupplyFeeAmounts"></p><p id="quantitySupplyFeeHint" class="hint" role="status"></p></fieldset>`);
+ $('quantitySupplyFees').insertAdjacentHTML('afterend',`<fieldset id="quantityBurden" class="export-options">
+  <label>원인자부담금 <select id="burdenMode"><option value="auto">일반 신규급수 · 구경별 자동 계산</option><option value="manual">구경 확대·복합건축물 등 · 직접 입력</option></select></label>
+  <span id="burdenAmounts" role="status"></span></fieldset>`);
+ const assemblyLibraries=()=>api.getLibraries().filter(isAssemblyPriceReference);
+ document.addEventListener('click',e=>{
+  if(!e.target.closest('[data-supply-burden]'))return;
+  try{
+   const {project,report}=applySupplyBurden(api.getProject(),assemblyLibraries(),{explicit:true});
+   if(!report.canApply){api.toast(report.message);return;}
+   if(!confirm('일반 신규급수 원인자부담금을 관급 계량기 기준으로 계산합니다.\n'+report.message+'\n\n구경 확대·복합건축물은 취소하고 직접 입력하세요.'))return;
+   api.replaceProject(project);
+   api.toast(report.message);
+  }catch(error){api.toast(error.message);}
+ });
+ const burdenMode=$('burdenMode');
+ let burdenTouched=false;
+ const burdenOptions=()=>({explicit:true,importing:true,meterConflict:!!entries[0]?.quantity.governmentSupplement?.meterConflict});
+ function renderBurden(context){
+  $('quantityBurden').hidden=!context.allowed;
+  if(!context.allowed)return;
+  const special=feeDraft&&specialSupply(feeDraft);
+  if(!burdenTouched||special)burdenMode.value=!special&&context.defaultEnabled?'auto':'manual';
+  burdenMode.disabled=!!special;
+  $('burdenAmounts').textContent=!feeDraft?'공사명을 먼저 확인하세요.':burdenMode.value==='manual'?
+   '내역서 하단의 별도 비용 추가에서 원인자부담금을 직접 입력하세요.':
+   previewSupplyBurden(feeDraft,assemblyLibraries(),burdenOptions()).message;
+ }
+ burdenMode.onchange=()=>{burdenTouched=true;renderBurden(quantitySupplyFeeAvailability(api.getProject(),entries,batchOptions()));};
  const batchOptions=()=>({append:$('quantityMode').value==='append',numbered:$('quantityNumbered').checked,start:Number($('quantityStart').value),contractTitle:$('quantityContractTitle').value});
  function selectSheet(entry,sheet){
   entry.sheet=sheet;
@@ -37,13 +67,14 @@ export function setupQuantityImport(api){
   diameter.disabled=!context.allowed||!enabled.checked;
   $('quantitySupplyFeeConfirm').disabled=diameter.disabled;
   feePreview=null;
-  if(!context.allowed){feeDraft=null;$('quantitySupplyFeeAmounts').textContent='';$('quantitySupplyFeeHint').textContent=context.reason;return;}
+  if(!context.allowed){feeDraft=null;renderBurden(context);$('quantitySupplyFeeAmounts').textContent='';$('quantitySupplyFeeHint').textContent=context.reason;return;}
   try{
    if(rebuild)feeDraft=unresolvedTitles()?null:buildQuantityProject(api.getProject(),entries,{...options,allowDuplicates:true});
+   if(rebuild)renderBurden(context);
    if(!feeDraft)return;
-   if(!feeDiameterTouched){const suggestion=previewSupplyFees(feeDraft,{infer:true});diameter.value=suggestion.suggestedDiameter??suggestion.diameter??'';}
+   if(!feeDiameterTouched){const suggestion=previewSupplyFees(feeDraft,{infer:true,meterConflict:burdenOptions().meterConflict});diameter.value=suggestion.suggestedDiameter??suggestion.diameter??'';}
    const selected=diameter.value.trim()?Number(diameter.value):undefined;
-   feePreview=previewSupplyFees(feeDraft,{...(feeDiameterTouched?{diameter:selected}:{}),basis:feeBasis(),infer:!feeDiameterTouched});
+   feePreview=previewSupplyFees(feeDraft,{...(feeDiameterTouched?{diameter:selected}:{}),basis:feeBasis(),meterConflict:burdenOptions().meterConflict,infer:!feeDiameterTouched});
    if(feeDiameterTouched&&!diameter.value.trim())feePreview={...feePreview,canApply:false,rows:[],total:0,warnings:['적용 계량기 구경을 입력하세요.']};
    $('quantitySupplyFeeAmounts').textContent=(feePreview.rows||[]).length?(feePreview.rows||[]).map(r=>r.name+' 1건 '+Number(r.amount).toLocaleString('ko-KR')+'원').join(' · ')+' / 합계 '+Number(feePreview.total||0).toLocaleString('ko-KR')+'원':'관급 계량기 구경을 확인하면 수수료 3종의 금액을 표시합니다.';
    const notes=[...messages(feePreview.warnings),...messages(feePreview.conflicts)];
@@ -59,6 +90,7 @@ export function setupQuantityImport(api){
   $('quantityStart').disabled=$('quantityContractTitle').disabled=!numbered;
   const fileRows=entries.map((e,i)=>{
    const duplicate=duplicates.get(i);
+   const governmentWarnings=e.quantity.governmentSupplement?.warnings||[];
    const titleChoices=e.titleConflict?`<select data-quantity-title="${i}" aria-label="${i+1}번째 파일 공사명 선택">
     <option value="">파일명과 시트 공사명 중 선택</option>
     <option value="file" ${e.site===e.titleConflict.fileSite?'selected':''}>파일명 · ${esc(e.titleConflict.fileSite)}</option>
@@ -67,6 +99,7 @@ export function setupQuantityImport(api){
    return `<tr class="${i===previewIndex?'quantity-current':''}"><td>${numbered?start+i+'공구':i+1}</td>
     <td><button class="text-btn" data-quantity-preview="${i}">${esc(e.file)}</button>
     <small>${e.quantity.rows.length}항목 · 미계산 ${e.quantity.rows.filter(l=>l.qty===null).length}건${e.titleWarning?' · '+esc(e.titleWarning):''}</small>
+    ${governmentWarnings.length?`<small class="error-text">관급자재 확인 · 파일명을 눌러 차이 보기</small>`:''}
     ${duplicate?`<small class="error-text">중복 확인 · ${esc(duplicate.prior)}</small>`:''}</td>
     <td><select data-quantity-sheet="${i}" aria-label="${esc(e.file)} 수량 시트">${e.sheets.map((s,j)=>`<option value="${j}" ${j===e.sheet?'selected':''}>${esc(s.name)}</option>`).join('')}</select></td>
     <td>${titleChoices}<input data-quantity-site="${i}" aria-label="${i+1}번째 파일 현장명" value="${esc(e.site)}" ${!numbered&&!e.titleConflict?'disabled':''}></td>
@@ -81,7 +114,10 @@ export function setupQuantityImport(api){
   if(supplement?.added)governmentNotes.push(`${supplement.sourceSheets.join(' · ')} 시트에서 관급자재 ${supplement.added}행을 함께 가져옵니다.`);
   if(supplement?.corrected)governmentNotes.push(`다른 시트의 관급자재와 일치하는 ${supplement.corrected}행의 계상 구분을 바로잡았습니다.`);
   governmentNotes.push(...(supplement?.warnings||[]));
-  $('quantityGovernmentNote').hidden=!governmentNotes.length;$('quantityGovernmentNote').textContent=governmentNotes.join(' ');
+  const note=$('quantityGovernmentNote');
+  note.hidden=!governmentNotes.length;
+  note.style.whiteSpace='pre-line';
+  note.textContent=governmentNotes.join('\n');
   $('quantityPreview').innerHTML='<table><thead><tr><th>L1 공종</th><th>품명</th><th>규격</th><th>단위</th><th>수량</th><th>원본 셀</th></tr></thead><tbody>'+q.rows.map(l=>`<tr><td>${esc(l.group)}</td><td>${esc(l.name)}</td><td>${esc(l.spec)}</td><td>${esc(l.unit)}</td><td class="number">${l.qty===null?'<strong class="error-text">미계산</strong>':esc(l.qty)}</td><td>${esc(l.source)}</td></tr>`).join('')+'</tbody></table>';
   updateValidity();
   renderFees();
@@ -90,6 +126,7 @@ export function setupQuantityImport(api){
   if(e.target.dataset.quantitySite===undefined)return;
   const i=Number(e.target.dataset.quantitySite),entry=entries[i];
   entry.site=e.target.value;
+  if(entry.titleConflict)renderFees();
   if(i===previewIndex)$('quantityPreviewTitle').textContent='L2 미리보기: '+($('quantityNumbered').checked?sectionTitle(Number($('quantityStart').value)+i,entry.site):entry.site);
   updateValidity();
  };
@@ -122,11 +159,16 @@ export function setupQuantityImport(api){
   if(!append&&api.getProject().lines.length&&!confirm('현재 내역을 이 수량산출서로 교체할까요? 되살리기로 복구할 수 있습니다.'))return;
   const context=quantitySupplyFeeAvailability(api.getProject(),entries,batchOptions());
   if(context.allowed&&$('quantitySupplyFeesEnabled').checked){
-   const raw=$('quantitySupplyFeeDiameter').value.trim(),diameter=raw?Number(raw):undefined,preview=previewSupplyFees(next,{...(feeDiameterTouched?{diameter}:{}),basis:feeBasis(),infer:!feeDiameterTouched});
+   const raw=$('quantitySupplyFeeDiameter').value.trim(),diameter=raw?Number(raw):undefined,preview=previewSupplyFees(next,{...(feeDiameterTouched?{diameter}:{}),basis:feeBasis(),meterConflict:burdenOptions().meterConflict,infer:!feeDiameterTouched});
    if(preview.canApply&&raw){
     const result=applySupplyFees(next,{diameter:preview.diameter??diameter,basis:feeBasis(),replaceExisting:false});
     if(result.report?.blocked)feeNote=' · 기존 수수료 유지';else{next=result.project;next.workType='new';feeNote=' · 수수료 '+Number(preview.total).toLocaleString('ko-KR')+'원 적용';}
    }else feeNote=' · 수수료 미적용: 적용 구경 또는 기존 수수료를 확인하세요';
+  }
+  if(context.allowed&&burdenMode.value==='auto'){
+   const applied=applySupplyBurden(next,assemblyLibraries(),burdenOptions());
+   next=applied.project;
+   feeNote+=' · 원인자부담금 '+applied.report.message;
   }
   api.commit(next);$('sheetDialog').close();api.toast(`${entries.length}개 수량산출서를 L2 공사 · L1 공종으로 가져왔습니다.${feeNote}`);
  }catch(e){api.toast(e.message);}};
@@ -142,7 +184,7 @@ export function setupQuantityImport(api){
    const digest=globalThis.crypto?.subtle?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join(''):undefined;
    incoming.push(selectSheet({file:f.name,sheets,digest},sheet));
   }
-  if(!incoming.length)return;entries=incoming;previewIndex=0;feeChoiceTouched=false;feeDiameterTouched=false;feeDraft=null;feePreview=null;
+  if(!incoming.length)return;entries=incoming;previewIndex=0;feeChoiceTouched=false;feeDiameterTouched=false;burdenTouched=false;feeDraft=null;feePreview=null;
   $('quantityMode').value=api.getProject().lines.length?'append':'replace';
   $('quantityNumbered').checked=files.length>1||files.some(f=>/공구|긴급|보수/.test(f.name));
   $('quantityStart').value=api.getProject().lines.length?nextSectionNumber(api.getProject()):1;

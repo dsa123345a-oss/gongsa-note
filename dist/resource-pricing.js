@@ -9,7 +9,14 @@ const category=r=>(r.category&&r.category!=='내역단가'?r.category:null)||({L
 const identity=r=>JSON.stringify([r.source,r.code,norm(r.name),String(r.spec||'').normalize('NFKC').replace(/\s/g,''),unitNorm(r.unit)]);
 const specKey=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/\s/g,'').replace(/[×＊]/g,'*').replace(/\((\d+종)\)/g,'$1');
 const resourceUnit=u=>unitNorm(String(u||'').replace(/당$/,''));
-const same=(a,b)=>norm(a.name)===norm(b.name)&&specKey(a.spec)===specKey(b.spec)&&resourceUnit(a.unit)===resourceUnit(b.unit);
+// A metre of warning tape may specify width in mm, or width in cm × one metre.
+function materialSpec(r){
+ const spec=specKey(r.spec);
+ if(norm(r.name)!=='관로경고테이프'||resourceUnit(r.unit)!=='m')return spec;
+ const m=spec.match(/^(?:b=|폭)(\d+(?:\.\d+)?)(mm|cm)(?:\*1m)?$/);
+ return m?'width-mm:'+Number(m[1])*(m[2]==='cm'?10:1):spec;
+}
+const same=(a,b)=>norm(a.name)===norm(b.name)&&materialSpec(a)===materialSpec(b)&&resourceUnit(a.unit)===resourceUnit(b.unit);
 function laborSourceWithWorkDescription(part,candidates,details){
  // EST can put a work description in a labor component's Size field. Only
  // trust that description when the unchanged row still points to a unique
@@ -39,6 +46,7 @@ export function createResourcePricer(project,libraries,options={}){
  const resources=(master?.items||[]).filter(r=>['노임','자재','장비'].includes(category(r))&&r.table!=='EstMainDat');
  const byName=new Map();for(const r of resources){const k=category(r)+'|'+norm(r.name);byName.set(k,[...(byName.get(k)||[]),r]);}
  const primaryMatches=r=>(byName.get(category(r)+'|'+norm(r.name))||[]).filter(x=>same(x,r));
+ const additionalMaterials=libraries.filter(l=>l!==master&&isAssemblyPriceReference(l)).flatMap(l=>(l.items||[]).filter(r=>category(r)==='자재'&&r.table==='StuffcDat').map(r=>({...r,source:l.name,library:l.id})));
  const additionalLabor=libraries.filter(l=>l!==master&&isAssemblyPriceReference(l)).flatMap(l=>(l.items||[]).filter(r=>category(r)==='노임'&&r.table!=='EstMainDat').map(r=>({...r,source:l.name,library:l.id})));
  // Some EST databases keep fuel prices only in the machinery evidence. Use a
  // fuel only if every matching evidence row agrees on its unit and price.
@@ -62,6 +70,13 @@ export function createResourcePricer(project,libraries,options={}){
    let selected=match(r),source=master.name;const issues=[];
    // Multiple monthly matches are ambiguous, not absent: never bypass them
    // using an additional DB. Likewise, multiple fallback matches need review.
+   if(!selected&&cat==='자재'&&keepMissing&&!project.resourceMappings?.[identity(r)]&&primaryMatches(r).length===0){
+    const matches=additionalMaterials.filter(x=>same(x,r));
+    if(matches.length===1&&matches[0].total>0&&matches[0].material===matches[0].total){
+     selected=matches[0];source=selected.source;
+     issues.push({key,resource:structuredClone(r),reference:structuredClone(selected),kind:'fallback-reference',reason:'기준 DB에 없어 추가 DB의 동일 규격 자재 적용 · '+source});
+    }
+   }
    if(!selected&&cat==='노임'&&primaryMatches(r).length===0){
     const fallback=additionalLabor.filter(x=>same(x,r));
     if(fallback.length===1){selected=fallback[0];source=selected.source;issues.push({key,resource:structuredClone(r),reference:structuredClone(selected),kind:'fallback-reference',reason:'기준 DB에 해당 노임이 없어 추가 DB에서 확인한 동일 직종 단가 적용 · '+source});}

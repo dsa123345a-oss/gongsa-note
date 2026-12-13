@@ -66,11 +66,11 @@ export function nativeEstimateSheets(project,bundle){
   out.styles[5]=format(out.styles[5],'#,##0;-#,##0;;@');out.styles[3]=format(out.styles[3],'General',{shrink:true});
   // Custom rows cannot inherit fragments of the vertical group labels.
   if(!cost.body.some(b=>String(b.values[4])===r.code)){out.values[1]='';out.values[2]='';}
-  cost.rows.push(out);
+  out.costId=r.id;cost.rows.push(out);
  }
  function add(sheet,r,kind='detail'){
   const label=norm(r.cells[1]?.value),base=sheet.footer[label]||sheet[kind]||sheet.detail;
-  const out={...structuredClone(base),sectionStart:r.sectionStart,lineIndex:r.lineIndex,values:Array(sheet.columns.length).fill('')};let column=1;
+  const out={...structuredClone(base),sectionStart:r.sectionStart,lineIndex:r.lineIndex,lineId:r.lineId,values:Array(sheet.columns.length).fill('')};let column=1;
   const cells=structuredClone(r.cells);
   // L2 project titles use the blank specification, quantity and unit cells.
   // Keep the work-section number and every monetary column separate.

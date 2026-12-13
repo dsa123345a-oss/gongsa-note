@@ -90,3 +90,22 @@ export function hydrateEstProjectMetadata(project,libraries=[]){
  });
  return {project:changed?{...project,lines,...(project.evidence?{evidence}:{})}:project,changed};
 }
+
+// A historic code may be reused for another material. Never attach a source
+// quote without verifying the full identity and the applied price.
+export function materialQuote(rate,lib,indexes){
+ if(!lib||rate.manual||!rate.code||lib.name!==rate.source||lib.id!==rate.library)return null;
+ if(!indexes.has(lib)){
+  const index=new Map(),table=lib.tables?.find(t=>t.name.toLowerCase()==='stuffcdat.dat');
+  for(const row of table?.rows||[]){
+   if(!index.has(row.Code))index.set(row.Code,[]);
+   index.get(row.Code).push(row);
+  }
+  indexes.set(lib,index);
+ }
+ const matches=(indexes.get(lib).get(rate.code)||[]).filter(r=>Number.isFinite(r.TC)&&r.TC===rate.total&&
+  sameText(r.Name,rate.name)&&sameText(r.Size,rate.spec)&&sameText(r.Unite,rate.unit));
+ if(matches.length!==1)return null;
+ const raw=matches[0];
+ return Object.fromEntries(Object.entries(raw).filter(([k])=>/^(Cost[1-6]|Page[1-6]|Bigo|Remark)$/.test(k)));
+}

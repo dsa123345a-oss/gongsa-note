@@ -15,7 +15,7 @@ const amount=a=>{const out=Object.fromEntries(keys.map(k=>[k,Number(a?.[k]||0)])
 const rawAmount=r=>amount(Object.fromEntries(keys.map(k=>[k,r[fields[k]]])));
 const clean=s=>String(s??'').replace(/\x06[^\x06]*\x06|\x07[^\x07]*\x07/g,'').replace(/[\x00-\x08\x0b-\x1f]/g,'').replace(/\r/g,'');
 const expression=(s,variables)=>String(s??'').replace(/\b[A-Za-z_][A-Za-z_0-9]*\b/g,k=>Object.hasOwn(variables,k)?'('+num(variables[k])+')':k).replace(/\*/g,' × ').replace(/\//g,' ÷ ');
-const plainArithmetic=s=>clean(s).replace(/,/g,'').replace(/\s/g,'').replace(/[×·]/g,'*').replace(/÷/g,'/').replace(/(?:인|대|대일|시간|hr|㎥|㎡|㎞|kg|ton|m3|m2|m|M)/g,'');
+const plainArithmetic=s=>clean(s).replace(/,/g,'').replace(/\s/g,'').replace(/[×·]/g,'*').replace(/÷/g,'/').replace(/(\d)(?:본|EA|ea|ℓ|개|조|장|매|포)(?=[*\/+%)\-]|$)/g,'$1').replace(/(?:인|대일|대|시간|hr|㎥|㎡|㎞|kg|ton|m3|m2|m|M)/g,'');
 
 function originalQuantity(raw){
  const text=String(raw.LineData||''),price=paired(text,'\x03')[0];
@@ -25,7 +25,10 @@ function originalQuantity(raw){
  for(const section of sections){
   let part=section.replace(/\x03[^\x03]*\x03/,'1');
   if(part===section){const match=/^\s*([\d,.]+)\s*([×*÷/])/.exec(clean(part));if(!match||!close(value(match[1]),value(price)))continue;part=clean(part).replace(match[1],'1');}
-  try{return evaluateFormula(plainArithmetic(part));}catch{}
+  // 인/개 and 인/m are productivity units, not division by another operand.
+  const qtyText=clean(part).replace(/(\d)\s*인\s*\/\s*(?:개|m)(?=\s*(?:[×*÷/+\-)]|$))/g,'$1')
+   .replace(/(\d)\s*(?:회|분)(?=\s*(?:[×*÷/+\-)]|$))/g,'$1');
+  try{return evaluateFormula(plainArithmetic(qtyText));}catch{}
  }
  return null;
 }
@@ -48,9 +51,11 @@ export function estFormulaDisplay(node={}){
    const id='fraction-'+i;
    for(let j=Math.max(0,i-1);j<=Math.min(rows.length-1,i+1);j++)if(rows[j].kind!=='note')rows[j].blockId=id;
   }
+  const allocation=node.expenseAllocation&&valid;
   const projection=keys.includes(rate.sourceComponent)?` · ${labels[rate.sourceComponent]}만 적용`:'';
   const bid=rate.evidenceBid?` · 근거 낙찰 ${num(rate.evidenceBid.percent)}% 적용`:'';
-  rows.push({text:`  산출 단가 / 기준 수량 ${num(calc?.divisor||1)}${projection}${bid}`,amount:amount(rate),bold:true,kind:'total',preserveSpace:true});
+  rows.push({text:`  산출 단가 / 기준 수량 ${num(calc?.divisor||1)}${projection}${bid}`,amount:amount(allocation?calc.result:rate),bold:true,kind:'total',preserveSpace:true});
+  if(allocation)rows.push({text:'  내역서 계상 · 산출 단가 전액을 경비에 반영',kind:'note',preserveSpace:true});
   return {rows,warnings:[...new Set(warnings)],source:raw.length?'est':'calculation'};
  };
  if(!raw.length)return finish(calc?formulaDisplayRows(calc).map(r=>({...r,kind:'formula',preserveSpace:true})):[{text:'구성 근거 없음 · 현재 적용 단가',kind:'note',preserveSpace:true}]);
@@ -104,10 +109,20 @@ export function estFormulaDisplay(node={}){
   }else if(entry){
    used.add(p);const target=p.sourceComponent||p.target||targetOf(r),oldPrice=paired(text,'\x03')[0];
    if(p.name!=null)text=replacePair(text,'\x0e',()=>p.name);
-   if(p.spec!=null)text=replacePair(text,'\x13',()=>p.spec);
+   if(p.spec!=null)text=replacePair(text,'\x13',old=>{
+    const spec=String(p.spec);
+    return /^\(.*\)$/.test(old)&&spec&&!/^\(.*\)$/.test(spec)?'('+spec+')':spec;
+   });
    const qty=originalQuantity(r),sameQty=qty!=null&&close(qty,p.qty);
    if(p.kind==='percent'){
-    if(changed){let uncertain=false;text=replacePair(text,'\x1a',s=>{const next=replaceKnownExpression(s);uncertain||=next.uncertain;return next.text;});
+    if(changed){
+     // A material may be excluded from the vertical sum while its full
+     // price is still the basis of an installation percentage.
+     const singleBasis=paired(text,'\x1a').length===1&&/^\s*\(?\s*[\d,.]+\s*\)?\s*[×*]\s*[\d,.]+\s*%/.test(clean(text));
+     let uncertain=false;text=replacePair(text,'\x1a',s=>{
+      if(singleBasis&&Number.isFinite(p.basisValue))return num(p.basisValue);
+      const next=replaceKnownExpression(s);uncertain||=next.uncertain;return next.text;
+     });
      text=replacePair(text,'\x0c',()=>num(p.basisValue));
      const count=paired(text,'\x12').length;let at=0;text=replacePair(text,'\x12',()=>num(++at===count?p.amount.total:p.basisValue));
      text=text.replace(/([×*]\s*)[\d,.]+\s*%/g,(_,op)=>op+num(p.percent)+'%');

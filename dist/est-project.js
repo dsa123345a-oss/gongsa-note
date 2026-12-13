@@ -1,3 +1,4 @@
+import {captureEstBasis} from './est-revision.js';
 import {resolveCostScopes,separateBucket} from './cost-scopes.js';
 import {importEst} from './est.js';
 import {readEstCostTables} from './est-project-data.js';
@@ -5,6 +6,7 @@ import {amount,totals,defaultCharges,appliedRate} from './calc.js';
 import {validateProject,collectEvidence} from './project-data.js';
 import {resolveLineAdjustments} from './line-adjustments.js';
 import {estTotalScope} from './est-total-scope.js';
+import {estDifferenceNotes} from './est-difference-notes.js';
 import {inspectEstSource} from './est-source-checks.js';
 
 const keys=['labor','material','expense','other'];
@@ -12,7 +14,7 @@ const compact=s=>String(s||'').replace(/\s/g,'');
 const same=(a,b)=>keys.every(k=>a?.[k]===b?.[k])&&a?.total===b?.total;
 const sourceAmount=r=>{const a={labor:r.NC||0,material:r.GC||0,expense:r.JC||0};a.other=(r.TC||0)-a.labor-a.material-a.expense;a.total=r.TC||0;return a;};
 const bucketFor=name=>separateBucket(name)||'direct';
-const nameOf=r=>compact(r.Name);
+const nameOf=r=>compact(r.Name)==='도급액'?'도급예정액':compact(r.Name);
 
 export function projectFromEst(library,costTables=[]){
  const table=library.tables.find(t=>/^EstMainDat\.dat$/i.test(t.name));
@@ -32,7 +34,10 @@ export function projectFromEst(library,costTables=[]){
   if(l.level===1&&l.bucket!=='direct'&&afterDirect)l.separateTail=true;
   if(l.level){if(l.level>=2&&l.bucket==='direct')l.headingScope='direct';project.lines.push(l);continue;}
   if(!Number.isFinite(r.GN)||!Number.isFinite(r.TC)){
-   l.qty=r.GN??null;report.warnings.push(`${r._record+1}행 ${l.name}: 수량 또는 금액이 없어 미확정으로 가져왔습니다.`);project.lines.push(l);continue;
+   l.qty=r.GN??null;
+   if(r.GN==null&&r.TC===0&&['NC','GC','JC','SC'].every(k=>!r[k]))l.estSource.emptyCandidate=true;
+   l.estSource.missingReason=!Number.isFinite(r.GN)?(r.TC===0?'원본 수량 공란 · 저장 금액 0원. 사용하지 않은 품목인지 확인하세요.':!Number.isFinite(r.TC)?'원본 수량·금액 모두 공란입니다.':'원본 수량 공란 · 저장 금액 확인 필요'):'원본 금액 공란입니다.';
+   report.warnings.push(`${r._record+1}행 ${l.name}: 수량 또는 금액이 없어 미확정으로 가져왔습니다.`);project.lines.push(l);continue;
   }
   if(l.qty<0)l.deduction={reason:'EST 원본 감액 수량'};
   const saved=library.items.find(i=>i.table==='EstMainDat'&&i.record===r._record);
@@ -46,10 +51,26 @@ export function projectFromEst(library,costTables=[]){
   }
   if(r.LinkIndex===67&&l.unit==='%')l.factor=.01;
   if(!l.estSource.negativeUnitPrice&&r.LinkIndex!==67&&r.ApplyNacChal&&r.NachalRatio>0&&r.NachalRatio<100&&l.bucket!=='government'){
-   const original={...rate,labor:r.ONU||0,material:r.OGU||0,expense:r.OJU||0,other:r.OSU||0,total:r.OTU||0};
+   const original={...rate,labor:r.ONU||0,material:r.OGU||0,expense:r.OJU||0,other:r.OSU||0};
+   original.total=keys.reduce((s,k)=>s+original[k],0);
+   if(r.OTU&&original.total!==r.OTU){
+    l.estSource.storedOriginalTotal=r.OTU;
+    report.warnings.push((r._record+1)+'행 '+l.name+' · 낙찰 전 저장 단가와 비목 합계가 다릅니다. 적용 단가의 비목별 검증 결과를 확인하세요.');
+   }
    const candidate={...l,rate:original,bidPercent:r.NachalRatio,bidMethod:'unit'};
    if(same(appliedRate(candidate),rate))Object.assign(l,candidate);
-   else report.warnings.push(`${r._record+1}행 ${l.name}: 낙찰 원단가를 검증할 수 없어 이미 적용된 단가를 유지합니다.`);
+   else{
+    // A changed specification can leave the previous three unit amounts in ONU/OGU/OJU.
+    // Require an exact, unique work title and every saved discounted component.
+    const titles=library.items.filter(x=>x.table==='HeadTitleDat'&&x.code===r.Code&&compact(x.name)===compact(l.name)&&compact(x.spec)===compact(l.spec)&&compact(x.unit).replace(/당$/,'')===compact(l.unit).replace(/당$/,''));
+    const title=titles[0],trial=titles.length===1&&title.total===r.OTU&&title.total===keys.reduce((n,k)=>n+title[k],0)
+     ?{...candidate,rate:{...rate,...Object.fromEntries([...keys,'total'].map(k=>[k,title[k]]))}}:null;
+    if(trial&&same(appliedRate(trial),rate)&&same(amount(trial),sourceAmount(r))){
+     Object.assign(l,trial);
+     l.estSource.bidBasis='verified-title';
+     report.warnings.push((r._record+1)+'행 '+l.name+' · 동일 규격 일위대가의 낙찰 전 비목과 낙찰 후 단가·금액을 대조해 복원했습니다.');
+    }else report.warnings.push((r._record+1)+'행 '+l.name+' · 낙찰 원단가를 검증할 수 없어 이미 적용된 단가를 유지합니다.');
+   }
   }
   const expected=sourceAmount(r);
   if(r.LinkIndex===67&&[1,2,3].includes(r.OCheck)&&[1,2,3].includes(r.SCheck)){
@@ -91,6 +112,21 @@ export function projectFromEst(library,costTables=[]){
  const complete=candidates.filter(t=>!t.rows.some(r=>nameOf(r)==='산출경비')||t.rows.some(r=>nameOf(r)==='산출경비'&&r.Cost===preliminary.expense));
  let cost=complete.length===1?complete[0]:candidates.length===1?candidates[0]:null;
  if(cost&&!complete.includes(cost))report.warnings.push('원본 원가계산서의 산출경비와 내역 경비 합계가 다릅니다. 원본 제경비 금액을 보존하되 별도 비용의 중복 포함 여부를 확인해야 합니다.');
+ if(!cost&&directSource?.TC){
+  // Never feed a historical closing sheet into current totals. Its component
+  // split AND both saved totals must identify exactly one original sheet.
+  const saved=sourceAmount(directSource);
+  const reference=costTables.filter(t=>matchesComponents(t,saved)&&
+   ['도급예정액','총공사비'].every(name=>{
+    const value=table.rows.find(r=>r.LinkIndex===58&&nameOf(r)===name)?.TC;
+    return Number.isFinite(value)&&t.rows.some(r=>nameOf(r)===name&&r.Cost===value);
+   }));
+  if(reference.length===1){
+   report.referenceOnly={index:reference[0].index,rows:reference[0].rows,
+    split:['labor','material','expense','other'].map(k=>({key:k,stored:saved[k],detail:preliminary[k]||0,difference:(preliminary[k]||0)-saved[k]}))};
+   report.warnings.push('저장 순공사비의 비목·도급액·총공사비와 일치하는 원본 원가계산서를 열람용으로 복원했습니다. 현재 세부내역과 달라 계산에 적용하지 않았습니다.');
+  }
+ }
  if(!cost){report.warnings.push('현재 내역과 일치하는 원가계산서를 특정하지 못했습니다. 제경비는 0원이며 원가계산서를 확인해야 합니다.');}
  else{
   report.costTable=cost.index;report.originalCostRows=cost.rows;
@@ -118,6 +154,10 @@ export function projectFromEst(library,costTables=[]){
    if(['contractGroups','grandGroups'].some(k=>JSON.stringify([...scope[k]].sort())!==JSON.stringify([...defaults[k]].sort()))){project.charges.at(-1).estTotalScope=scope;report.warnings.push('원본 원가계산서의 도급액·총공사비 합산 범위를 복원했습니다. 별도 공종의 금액이 존재해도 원본 합계에서 제외된 항목은 합산하지 않습니다.');}
   }
   const t=totals(project.lines,project.charges);
+  const savedVat=project.charges.at(-1);
+  if(savedVat?.key==='vat'&&savedVat.base==='fixed'&&savedVat.rate===10&&savedVat.fixed===savedVat.estSource?.amount){
+   savedVat.estVatBase=t.direct+t.waste+t.charges.slice(0,-1).reduce((s,c)=>s+c.amount,0);
+  }
   const profitIndex=project.charges.findIndex(c=>c.key==='profit'),profitRow=cost.rows.find(r=>nameOf(r)==='이윤'),targetRow=cost.rows.find(r=>nameOf(r)==='도급예정액');
   if(profitIndex>=0&&profitRow&&targetRow?.Diget>0){
    const c=project.charges[profitIndex],limitRate=Number.parseFloat(String(profitRow.Biul||'').replace(/,/g,''));
@@ -142,6 +182,16 @@ export function projectFromEst(library,costTables=[]){
   for(const [name,key]of [['도급예정액','contract'],['총공사비','grand'],['관급자재대','government'],['폐기물처리비','waste'],['현장점검비','waste']]){
    const r=cost.rows.find(r=>nameOf(r)===name);if(r&&Number.isFinite(r.Cost)){const imported=key==='waste'?t.separateGroups.filter(g=>compact(g.name)===name).reduce((n,g)=>n+g.amount,0):t[key];report.comparisons.push({name,original:r.Cost,imported,difference:imported-r.Cost});}
   }
+  // When the grand total disagrees, expose separate fee rows that were
+  // previously only visible as a combined difference in the final amount.
+  if(report.comparisons.some(c=>c.name==='총공사비'&&c.difference)){
+   for(const name of ['수수료','원인자부담금']){
+    const rows=cost.rows.filter(r=>nameOf(r)===name);
+    if(rows.length!==1||!Number.isFinite(rows[0].Cost))continue;
+    const original=rows[0].Cost,imported=t.separateGroups.filter(g=>compact(g.name)===name).reduce((n,g)=>n+g.amount,0);
+    if(original!==imported)report.comparisons.push({name,original,imported,difference:imported-original});
+   }
+  }
   for(const c of report.comparisons)if(c.difference)report.warnings.push(`${c.name}: 원본과 ${c.difference.toLocaleString('ko-KR')}원 차이. 원가 항목을 확인하세요.`);
  }
  if(!cost){
@@ -151,12 +201,17 @@ export function projectFromEst(library,costTables=[]){
    if(r&&Number.isFinite(r.TC)){report.comparisons.push({name,original:r.TC,imported:current[key],difference:current[key]-r.TC,source:'내역서 저장 합계'});if(current[key]!==r.TC)report.warnings.push(`${name}: 원가계산서를 확인하지 못해 원본 저장 합계 ${r.TC.toLocaleString('ko-KR')}원을 재현하지 못했습니다.`);}
   }
  }
- if(report.verifiedAdjustments.length)report.warnings.push('원본 도급액을 목표로 이윤 역산 결과를 재현했습니다. 가져온 시점의 자리맞춤 금액이며, 수량을 수정하면 자리맞춤을 다시 적용하세요. 낙찰률 변경 시 원본 기본 이윤율을 복원합니다.');
+ if(report.verifiedAdjustments.length)report.warnings.push('원본 도급액을 목표로 이윤 역산 결과를 재현했습니다. 가져온 시점의 자리맞춤 금액이며, 설계변경 시 기본 이윤율을 복원합니다. 필요하면 자리맞춤을 다시 적용하세요.');
  if(report.fixedRows.length)report.warnings.push(`원본 계산 방식 확인이 필요한 ${report.fixedRows.length}개 품목은 저장된 금액을 고정해서 가져왔습니다. 수량 변경 시 직접 금액을 확인하세요.`);
- if(report.fixedCharges.length)report.warnings.push(`역산·절사 등으로 재계산값이 다른 ${report.fixedCharges.length}개 제경비는 원본 금액을 유지합니다. 요율을 적용하려면 원가계산서에서 변경하세요.`);
+ if(project.charges.some(c=>c.estVatBase!=null))report.warnings.push('부가세는 원본 공급가액에서만 저장액을 유지하고 공급가액이 바뀌면 10%로 다시 계산합니다.');
+ const fixedCount=report.fixedCharges.length-project.charges.filter(c=>c.estVatBase!=null).length;
+ if(fixedCount>0)report.warnings.push(`역산·절사 등으로 재계산값이 다른 ${fixedCount}개 제경비는 원본 금액을 유지합니다. 설계변경 시 확인된 요율과 산식을 복원합니다.`);
  const sourceTotal=table.rows.find(r=>r.LinkIndex===54&&/순공사비/.test(compact(r.Name)));
  if(sourceTotal){report.comparisons.unshift({name:'직접공사비',original:sourceTotal.TC,imported:preliminary.direct,difference:preliminary.direct-sourceTotal.TC});if(preliminary.direct!==sourceTotal.TC)report.warnings.push('직접공사비가 원본 합계와 다릅니다. 가져오기 결과를 확인하세요.');}
+ report.differenceNotes=estDifferenceNotes(report,table.rows,preliminary.separateGroups);
+ report.warnings.unshift(...report.differenceNotes);
  report.itemCount=project.lines.filter(l=>!l.level).length;report.levelCount=project.lines.filter(l=>l.level).length;
+ captureEstBasis(project,table.rows);
  project.evidence=collectEvidence(project,[library]);
  return validateProject(project);
 }

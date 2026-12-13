@@ -8,7 +8,7 @@ export function setupDesktopToolbar(){
   ['편집',action('행 추가','addLine')+action('선택 행 복사','copySelectedLines')+action('선택 행 삭제','deleteLine')+action('공종 추가','addHeading')+action('블록 선택 · 일괄 편집','blockTool')+action('되살리기　Ctrl+Z','undoProject')+action('다시 실행　Ctrl+Y','redoProject')],
   ['LEVEL',action('선택 행 레벨 지정','levelTool')+action('공종명으로 소계 만들기','groupLevelTool')+action('공종 모두 접기','collapseLevels')+action('모두 펼치기','expandLevels')],
   ['단가',action('단가 업데이트','priceUpdateBtn')+action('자동 연결','suggestBtn')+action('자동 연결 검토','reviewAuto')+action('여러 단가 추가','batchTool')+action('연결 단가 다시 읽기','refreshRatesBtn')+action('새 일위대가','newAssemblyBtn')+action('새 단가산출','newFormulaBtn')],
-  ['재계산',action('전체 재계산　F9','recalcBtn')+action('계산 방식 · 직접 금액','calculationTool')],
+  ['재계산',action('설계 검증','designCheckBtn')+action('전체 재계산　F9','recalcBtn')+action('계산 방식 · 직접 금액','calculationTool')],
   ['원가계산서',view('원가계산서 보기','summary')+action('낙찰률','bidBtn')+action('원가 조정 · 요율','costTool')+action('조건별 요율','ratePolicyTool')+action('공사 기준·요율 이력','costBasisTool')],
   ['수량',action('수량산출 엑셀 가져오기','quantityInput')+action('엑셀 열 지정 가져오기','mappedImportTool')],
   ['작업도구',action('신규급수 수수료','supplyFeesTool')+action('긴급보수 기본 할증','emergencySurcharge')+action('공종·공구 할증','documentSurcharge')+action('감액 항목','deductionTool')+action('노임·자재·장비 기준 / 재계산','resourcePricesBtn')+action('기계경비','machineTool')+action('운반거리 · 작업량','haulTool')+action('표준시장단가','marketTool')+action('동원인원 · 자재 · 장비','resourceTool')+action('데이터 사용 위치','usageTool')+action('전체 적산 도구','estToolsBtn')],
@@ -27,7 +27,9 @@ export function setupDesktopToolbar(){
  const decorate=(el,label,key)=>{el.classList.add('est-tool');el.innerHTML=icon(key)+`<span>${label}</span>`;el.title=label;};
  for(const [category,key] of [['노임','labor'],['자재','material'],['장비','machine'],['단가산출','unit'],['일위대가','assembly']]){const b=bar.querySelector(`[data-resource="${category}"]`);decorate(b,b.textContent,key);}
  const make=(label,key,attrs)=>{const b=document.createElement('button');b.type='button';b.className='button';for(const [k,v] of Object.entries(attrs))b.setAttribute(k,v);decorate(b,label,key);return b;};
+ paths.check='M3 4h18v16H3zM7 12l3 3 7-7';
  const db=$('mainDbBtn');bar.prepend(make('수량산출서 가져오기','quantity',{'data-command':'quantityInput','id':'quantityImportButton'}));bar.insertBefore(make('연결','link',{'data-command':'suggestBtn'}),db);bar.insertBefore(make('내역서','document',{'data-work-view':'estimate'}),db);bar.insertBefore(make('원가','sum',{'data-work-view':'summary'}),db);
+ bar.insertBefore(make('설계 검증','check',{id:'designCheckBtn'}),db);
  for(const [label,key,id] of [['미리보기','document','printTool'],['인쇄','document','printSelectedTool'],['전체 내역 PDF','document','downloadEstimatePdfTool'],['삽입','quantity','addLine'],['삭제','document','deleteLine'],['되살리기','link','undoProject'],['단가업데이트','db','priceUpdateBtn']])bar.insertBefore(make(label,key,{'data-command':id}),db);
  decorate(db,'메인 DB','db');decorate($('bidBtn'),'낙찰률','bid');decorate($('estToolsBtn'),'작업도구','tools');
  const close=()=>nav.querySelectorAll('details[open]').forEach(d=>d.open=false);

@@ -1,5 +1,8 @@
+import {revisionCharges} from './est-revision.js';
+import {syncBurdenCounts} from './supply-burden.js';
+import {guardedLines} from './auto-link-guard.js';
 import {memoizeText} from './text-cache.js';
-import {makeEstVatRounding,estVatRoundingDelta} from './est-contract-rounding.js';
+import {makeEstVatRounding,estVatRoundingDelta,releaseEstVat} from './est-contract-rounding.js';
 import {selectRateRule} from './rate-policy.js';
 import {resolveLineAdjustments} from './line-adjustments.js';
 import {restoreEmergencySurcharges} from './emergency-rules.js';
@@ -20,7 +23,7 @@ function fraction(value){
 export function truncateQuotient(value,divisor){const[a,b]=fraction(value),[c,d]=fraction(divisor);if(c===0n)throw Error('0으로 나눌 수 없습니다.');const result=a*d/(b*c);if(result>BigInt(Number.MAX_SAFE_INTEGER)||result<BigInt(Number.MIN_SAFE_INTEGER))throw Error('금액이 안전한 계산 범위를 벗어났습니다.');return Number(result);}
 export function truncateProduct(...values){let n=1n,d=1n;for(const v of values){const[a,b]=fraction(v);n*=a;d*=b;}const x=n/d;if(x>BigInt(Number.MAX_SAFE_INTEGER)||x<BigInt(Number.MIN_SAFE_INTEGER))throw Error('금액이 안전한 계산 범위를 벗어났습니다.');return Number(x);}
 export function bidPercent(line){
-  if(line.generatedSupplyFee)return 100;
+  if(line.generatedSupplyFee||line.burdenDiameter)return 100;
   if(line.surcharge||line.deduction)return 100;
   if(line.rate?.evidenceBid)return 100;
   if(line.bucket==='government'||line.rate?.government)return 100;
@@ -56,8 +59,11 @@ function totalsCore(lines,charges){
   }
   t.separateGroups=separateCostGroups(lines,amount,aggregateCalculation);
   const entries=[];let cumulative=0;
-  for(const c of charges){const indirect=entries.find(x=>x.key==='indirect')?.amount||0;const bases={direct:t.direct,labor:t.labor,totalLabor:t.labor+indirect,laborMaterial:t.labor+t.material,totalLaborMaterial:t.labor+indirect+t.material,health:entries.find(x=>x.key==='health')?.amount||0,net:t.direct+cumulative,profitBase:t.labor+t.expense+t.other+cumulative,contractBeforeVat:t.direct+cumulative+t.waste,government:t.government,fixed:0};
-    const value=c.formula?evaluateCostFormula(c.formula,costReferences(t,entries,charges,entries.length)):c.base==='fixed'?truncateProduct(c.fixed||0):truncateProduct(bases[c.base]??0,c.rate||0,0.01);
+  for(const source of charges){
+    const c=releaseEstVat(source,t.direct+cumulative+t.waste);
+    const indirect=entries.find(x=>x.key==='indirect')?.amount||0;const bases={direct:t.direct,labor:t.labor,totalLabor:t.labor+indirect,laborMaterial:t.labor+t.material,totalLaborMaterial:t.labor+indirect+t.material,health:entries.find(x=>x.key==='health')?.amount||0,net:t.direct+cumulative,profitBase:t.labor+t.expense+t.other+cumulative,contractBeforeVat:t.direct+cumulative+t.waste,government:t.government,fixed:0};
+    // Preserve EST's single truncation after the safety multiplier.
+    const value=c.key==='safety'&&c.formula==='(A + [4]) * R * 1.2'?truncateProduct(bases.laborMaterial,c.rate,.01,1.2):c.formula?evaluateCostFormula(c.formula,costReferences(t,entries,charges,entries.length)):c.base==='fixed'?truncateProduct(c.fixed||0):truncateProduct(bases[c.base]??0,c.rate||0,0.01);
     const delta=estVatRoundingDelta(charges,c,bases[c.base]??0,value);
     entries.push({...c,baseValue:bases[c.base]??0,amount:value+delta,...(delta?{reverseVatRounding:{base:bases[c.base],delta:1}}:{})});cumulative+=value+delta;
   }
@@ -104,8 +110,11 @@ export const defaultCharges=()=>[
 export const chargeBaseLabels={labor:'직접노무비',totalLabor:'직접+간접 노무비',laborMaterial:'직접노무비+직접재료비',totalLaborMaterial:'전체 노무비+직접재료비',health:'앞선 건강보험료',direct:'직접공사비',net:'직접공사비+앞선 제경비',profitBase:'노무비+경비+앞선 제경비',contractBeforeVat:'직접공사비+앞선 제경비+폐기물',government:'관급자재대',fixed:'정액 입력'};
 
 // Recompute explicitly linked costs from current quantities. Manual fixed values stay fixed.
-export function resolveLinkedCosts(lines,charges){
+export function resolveLinkedCosts(lines,charges,project=null){
+ lines=guardedLines(project||{lines},!project);
+ charges=revisionCharges(lines,charges,project?.estMode==='revision');
  const adjustments=resolveLineAdjustments(arrangeSeparateCosts(resolveCostScopes(lines))),linkedLines=adjustments.lines,linkedCharges=charges.map(c=>({...c})),warnings=[...adjustments.warnings];
+ syncBurdenCounts(linkedLines,warnings);
  const generated=linkedLines.filter(l=>l.generatedProcurement?.auto===true);
  const base=totalsCore(linkedLines.filter(l=>!l.generatedProcurement),[]);
  for(const c of linkedCharges){if(c.formula||!c.ruleSet||c.bidOriginal||c.originalCharge||c.link||c.base==='fixed')continue;const selected=selectRateRule(c.ruleSet,base.direct);if(selected.warning){warnings.push(c.name+' · '+selected.warning);delete c.ruleApplied;}else {c.rate=selected.rule.rate;c.base=selected.rule.base;c.ruleApplied={source:selected.rule.source,from:selected.rule.from,to:selected.rule.to};}}
@@ -139,7 +148,16 @@ export function resolveLinkedCosts(lines,charges){
   c.adjustment.vatRounding=makeEstVatRounding(linkedCharges,totalsCore(linkedLines,linkedCharges),lo,target);
   c.adjustment.actual=totalsCore(linkedLines,linkedCharges).contract;c.adjustment.difference=target-c.adjustment.actual;
  }
+ const vat=linkedCharges.at(-1);
+ if(vat?.key==='vat'&&Number.isSafeInteger(vat.estVatBase)){
+  const taxable=totalsCore(linkedLines,linkedCharges.slice(0,-1));
+  const supply=taxable.direct+taxable.waste+taxable.charges.reduce((s,c)=>s+c.amount,0);
+  linkedCharges[linkedCharges.length-1]=releaseEstVat(vat,supply);
+ }
  return {lines:linkedLines,charges:linkedCharges,warnings};
 }
+// Filter only after resolving the full project. A subgroup may not contain
+// the valve or location needed to verify another trade's unit price.
+export function resolvedSubtotal(lines){return totalsCore(lines,[]);}
 export function totals(lines,charges){const r=resolveLinkedCosts(lines,charges),t=totalsCore(r.lines,r.charges);if(r.warnings.length)t.warnings=r.warnings;return t;}
-export function synchronizeLinkedCosts(project){project=restoreEmergencySurcharges(project);const r=resolveLinkedCosts(project.lines,project.charges);return {...project,lines:r.lines,charges:r.charges,costWarnings:r.warnings};}
+export function synchronizeLinkedCosts(project){project=restoreEmergencySurcharges(project);const r=resolveLinkedCosts(project.lines,project.charges,project);return {...project,lines:r.lines,charges:r.charges,costWarnings:r.warnings};}

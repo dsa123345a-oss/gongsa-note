@@ -38,10 +38,14 @@ export function editableAssembly(item,details,sourceItems=[]){
   if(r.TitleCode)continue;
   if(!r.Name&&!r.Code&&!r.TC)continue;
   if(!r.GN&&!r.TC&&!r.Code)continue;
-  if(r.ApplyNacChal||r.EscData||r.EscGN||r.Level||![0,5,6,103,104,105,58,62,68].includes(r.LinkIndex||0))throw Error('별도 산식·낙찰·소계 설정이 있어 자동 변환을 보류했습니다. 원본 근거를 확인하세요.');
+  if(r.ApplyNacChal||r.EscData||r.EscGN||r.Level||![0,5,6,103,104,105,51,52,58,62,68].includes(r.LinkIndex||0))throw Error('별도 산식·낙찰·소계 설정이 있어 자동 변환을 보류했습니다. 원본 근거를 확인하세요.');
   const p={name:r.Name||r.Code,spec:r.Size||'',unit:r.Unite||'',code:r.Code||'',source:item.source,library:item.library,section:String(r.SKind??0),sumTag:String(r.SKind??0),allowNegative:[r.NU,r.GU,r.JU,r.GN].some(n=>n<0),qty:r.GN??0,qtyExpression:String(r.GN??0),labor:r.NU||0,material:r.GU||0,expense:r.JU||0,other:0,originalRecord:r._record,...(typeof r.Bigo==='string'?{rowBigo:r.Bigo}:{}),government:r.Gangub===2};
-  if(r.LinkIndex===68){Object.assign(p,{kind:'percent',scope:'all',basis:'total',target:'components',percent:(r.GN??0)*100,replaceRunning:true});}
-  else if(r.LinkIndex===58||r.LinkIndex===62){
+  if(r.LinkIndex===52){
+   if(!/^낙찰[률율]적용$/.test(norm(r.Name))||r.Unite!=='%'||!(r.GN>0&&r.GN<=100)||!parts.length||parts.some(x=>x.replaceRunning))throw Error('낙찰률 적용 범위를 확인하세요.');
+   Object.assign(p,{kind:'percent',scope:'all',basis:'total',target:'components',percent:r.GN,componentDigits:0,truncateBasis:true,replaceRunning:true});
+  }else if(r.LinkIndex===68){Object.assign(p,{kind:'percent',scope:'all',basis:'total',target:'components',percent:(r.GN??0)*100,replaceRunning:true});}
+  else if([51,58,62].includes(r.LinkIndex)){
+   if(r.LinkIndex===51&&(r.Unite!=='%'||r.OCheck!==2||r.SCheck!==2||!Number.isFinite(r.GN)||!(r.NU>0)))throw Error('원본 노무비 가산 기준 확인 필요');
    const basis={1:'material',2:'labor',3:'expense',0:'total'}[r.OCheck??0],target=(r.OCheck===0&&r.SCheck===0)?'components':{1:'material',2:'labor',3:'expense'}[r.SCheck];
    if(!basis||!target)throw Error('복합 비목 잡비는 아직 자동 변환하지 못합니다.');
    Object.assign(p,{kind:'percent',scope:r.LinkIndex===62?'tag':'all',basis,target,percent:r.GN});
@@ -55,6 +59,13 @@ export function editableAssembly(item,details,sourceItems=[]){
  for(const digits of [1,0,2,3,4,5,6]){
   const calculation={outputQuantity:1,componentDigits:digits,variables:'',expenseOnly:false};
   const calc=calculateAssemblyDetailed(parts,calculation);
+  if(!calc.rows.every((p,i)=>{
+   const r=original[i];
+   if(r.LinkIndex===51)return close(r.NU,p.basisValue)&&close(r.TU,p.basisValue)&&close(p.amount.total,r.TC);
+   if(r.LinkIndex!==52)return true;
+   return i===parts.length-1&&close(r.TU,p.basisValue)&&close(r.TC,p.amount.total)&&Object.entries(fields).every(([key,f])=>
+    close(r[f[0]+'U'],Math.trunc(calc.rows.slice(0,i).reduce((v,x)=>v+x.amount[key],0))));
+  }))continue;
   if(!calc.rows.every((p,i)=>Object.entries(fields).every(([k,f])=>close(p.amount[k],original[i][f]))))continue;
   if(!costKeys.every(k=>close(calc.result[k],item[k])))continue;
   return {...structuredClone(item),category:'일위대가',components:parts,calculation,origin:{source:item.source,code:item.code,table:item.table,record:item.record},conversionVerified:true};

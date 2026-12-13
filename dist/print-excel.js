@@ -1,3 +1,4 @@
+import {verifyOutput} from './output-check.js';
 import {layoutNativeSheet,prepareNativeSheets} from './native-print-layout.js';
 import {appendWorkbookStyles} from './est-excel-native.js';
 import {makePrintDocuments,buildPrintPages,estPrintSettings,printDocuments} from './est-print.js';
@@ -76,6 +77,7 @@ export function vectorPrintExcelSheets(project,libraries=[],options={}){
     // Cells covered by the first header row still need the visible lower edge.
     for(let k=0;k<n;k++)if(occupied.has(`${ri}:${k}`))ids[k]=style({border:{left:k===0?'thin':'hair',bottom:'hair',...(k===n-1?{right:'thin'}:{})}});
     append(source.height,values,ids);
+    if(!source.header&&!source.filler)rows.at(-1).evidenceBody=true;
    }
    if(grid.cost&&grid.groupSpans.length){
     const mergeLabel=(label,x,y1,y2)=>{const area=positions.filter(p=>p.y>=y1-.01&&p.end<=y2+.01);if(!area.length)return;const a=area[0].row,b=area.at(-1).row;merge(a,x,b,x);
@@ -108,6 +110,7 @@ export function printExcelSheets(project,libraries=[],options={}){
   if(names.has(doc.title)){const n=native.sheets.find(n=>n.name===doc.title),layout=layoutNativeSheet(n,native.styles,doc,settings);return {...layout.sheet,print:{...layout.sheet.print,flags:(layout.sheet.print.flags&~128)|(index===0?128:0),firstPageNumber:settings.startPage},pages:pages.length?pages:layout.pages};}
   const s=vector.sheets.find(s=>s.name===doc.title);return {...s,print:{...s.print,flags:(s.print.flags&~128)|(index===0?128:0)},rows:s.rows.map(r=>({...r,height:r.height/.967,styles:r.styles.map(id=>id+combined.offset)}))};
  });
- return {...vector,sheets,styles:combined.styles};
+ verifyOutput(vector.bundle.expected,{sheets,sections:keys});
+ return {...vector,sheets,sections:keys,styles:combined.styles};
 }
-export function exportPrintExcel(project,libraries,options){const {sheets,styles}=printExcelSheets(project,libraries,options);return writeTemplateWorkbook(sheets,styles);}
+export function exportPrintExcel(project,libraries,options){const {sheets,styles,bundle}=printExcelSheets(project,libraries,options);if(bundle.reviewLabel&&options?.confirmReview&&!options.confirmReview(bundle.reviewLabel))return null;return writeTemplateWorkbook(sheets,styles);}

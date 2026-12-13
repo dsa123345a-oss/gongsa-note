@@ -10,7 +10,8 @@ import {calculationModes,manualCalculation,manualAmounts} from './calculation-mo
 import {haulFormula,propagateResource,editBlock,copyProjectLines,procurementFee,reverseContract,safetyComparison,machineryRate,marketRate,findUsage,resourceReport,scheduleRows,validateSchedule} from './work-core.js';
 import {printPack,printCss,printSections,escapeHtml as esc} from './print-pack.js';
 import {validateProject,rateIdentity,collectEvidence} from './project-data.js';
-import {totals,amount} from './calc.js';
+import {totals,amount,synchronizeLinkedCosts} from './calc.js';
+import {beginEstRevision} from './est-revision.js';
 import {buildXlsx} from './workbook.js';
 import {searchLibraries} from './library-search.js';
 
@@ -74,8 +75,8 @@ export function setupWorkTools(api){
  }
  function market(){open('표준시장단가 작성','합계 단가와 노무비율을 입력하고 잔여 금액의 계상 비목을 선택합니다.',`<div class="work-fields">${input('marketName','품명')}${input('marketSpec','규격')}${input('marketUnit','단위','식')}${input('marketTotal','합계 단가',0,'number')}${input('marketLabor','노무비율(%)',0,'number')}${select('marketRemainder','잔여 금액',{expense:'경비',material:'재료비'})}</div><p id="marketPreview" class="notice"></p>`,button('marketSave','나의 표준시장단가에 저장',true));const calc=()=>marketRate(read('marketTotal'),read('marketLabor'),read('marketRemainder'));$('workBody').oninput=()=>{try{const r=calc();$('marketPreview').textContent=`노무 ${n(r.labor)} · 재료 ${n(r.material)} · 경비 ${n(r.expense)}`;}catch(e){message(e.message);}};bind('marketSave',async()=>{if(!read('marketName').trim()||!read('marketUnit').trim())throw Error('품명과 단위를 입력하세요.');await api.saveUserRate({id:crypto.randomUUID(),code:'MARKET-'+Date.now(),name:read('marketName'),spec:read('marketSpec'),unit:read('marketUnit'),category:'표준시장단가',source:'나의 단가',table:'UserMarket',laborPercent:Number(read('marketLabor')),remainder:read('marketRemainder'),...calc()});$('workDialog').close();});}
  async function reverseCost(){
-  await ready;const before=snapshot(),t=totals(before.lines,before.charges),adjustment=before.charges.find(c=>c.key==='profit')?.adjustment;
-  open('도급액 역산 · 자리수',`현재 도급액 ${n(t.contract)}원 · 관급·수수료 제외`,
+  await ready;const current=snapshot(),before=current.estImport&&current.charges.some(c=>c.estWatch)?synchronizeLinkedCosts(beginEstRevision(current)):current,t=totals(before.lines,before.charges),adjustment=before.charges.find(c=>c.key==='profit')?.adjustment;
+  open('도급액 역산 · 자리수',`${current.estImport&&current.charges.some(c=>c.estWatch)?'설계변경 기준 재계산 후':'현재'} 도급액 ${n(t.contract)}원 · 관급·수수료 제외`,
    `<div class="work-fields">${select('reverseUnit','자리수',{'1':'0자리 · 1원','10':'1자리 · 10원','100':'2자리 · 100원','1000':'3자리 · 1,000원','10000':'4자리 · 10,000원','100000':'5자리 · 100,000원','1000000':'6자리 · 1,000,000원'})}${select('reverseRounding','처리 방식',{floor:'절사',round:'반올림',ceil:'절상'})}${input('reverseTarget','목표 도급액',repeatableContractTarget(t.contract,10000,'floor',adjustment),'number')}</div><p class="notice">적용하면 목표 도급액에 맞춰 이윤을 조정합니다. 목표액은 직접 수정할 수 있습니다. 부가세 10% 원가표는 EST 원본과 같이 역산에 필요한 1원 차이를 부가세 원 단위에서 정리합니다.</p>`,
    button('reverseCancel','취소')+button('costApply','적용',true));
   $('reverseUnit').value='10000';$('reverseRounding').value='floor';

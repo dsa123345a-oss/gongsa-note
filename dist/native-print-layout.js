@@ -57,12 +57,13 @@ export function layoutNativeSheet(input,styles,doc,options={}){
     const value=shown(r.values[c],style.format),baseSize=style.size;
     const parts=value.split('\n'),fontSize=(style.shrink?fitPrintFontSize(parts,baseSize,cw/scale-4):baseSize)*scale,padding=2*scale;
     const align=style.align==='right'||(style.align==='general'&&typeof r.values[c]==='number')?'right':style.align==='center'?'center':'left';
+    const opStart=page.ops.length;
     if(value)parts.forEach((text,i)=>page.ops.push({type:'text',text,x:align==='right'?x+cw-padding:align==='center'?x+cw/2:x+padding,y:y+(ch-parts.length*fontSize*1.15)/2+fontSize*.98+i*fontSize*1.15,size:fontSize,scale:1,width:measurePrintText(text,fontSize),bold:style.bold,align}));
-    cells.push({value,span,align,lines:parts,fontSize,readable:c===2&&span>=2,keepFont:c===firstColumn&&index>=headerCount&&/공구$/.test(value),fit:style.shrink,nativeColumn:c});
+    cells.push({opStart,opCount:page.ops.length-opStart,x,width:cw,value,span,align,lines:parts,fontSize,readable:c===2&&span>=2,keepFont:c===firstColumn&&index>=headerCount&&/공구$/.test(value),fit:style.shrink,nativeColumn:c});
    }
    x+=w;
   }
-  page.grid.rows.push({cells,y,height:h,header:index<headerCount,headerIndex:index,sheetRow:index,bold:false});y+=h;
+  page.grid.rows.push({cells,y,height:h,header:index<headerCount,headerIndex:index,lineId:r.lineId,costId:r.costId,sheetRow:index,closingIndex:r.closingIndex,bold:false});y+=h;
  }
  function start(){
   page={width,height,orientation:landscape?'landscape':'portrait',document:doc.key,title:doc.title,ops:[],native:true,footerY:height-p.footer*72,footerSize:9*scale,grid:{left,right:p.right*72,cols,size:d.size??9,bottom,top,first:pages.length===0,rows:[],headerCount,cost:doc.key==='summary',native:true,projectTitle:doc.projectTitle}};pages.push(page);y=top;
